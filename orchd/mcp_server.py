@@ -1037,22 +1037,26 @@ def entry_call(name, args, meta, con, rt, entry_id, *, per_thread=False):
         if entry_id != entry.DEFAULT_ENTRY:
             raise PermissionError("Dashboard actions are available only to the Desktop entry")
         return dashboard.run_action(name.removeprefix("dashboard_"))
+    lifecycle = ("orch_restart", "orch_upgrade", "orch_op_status", "instance_check", "instance_apply")
+    if name in lifecycle and entry_id != entry.DEFAULT_ENTRY:
+        raise PermissionError("Entry lifecycle operations are available only to the Desktop entry")
     turn = meta.get("x-codex-turn-metadata") or {}
     if not isinstance(turn, dict):
         turn = {}
-    thread = meta.get("threadId") or turn.get("thread_id")
+    thread = None
     binding_warning = None
     created = False
     if per_thread:
         thread, turn_id = _entry_thread(meta, interface_home=paths.interface_home().resolve())
         entry_id, created, resume_warning = _thread_entry(con, rt, thread, resume=name == "status")
-    elif name in ("relay", "status"):
+    elif name in ("relay", "status", "orch_restart", "orch_upgrade", "instance_check", "instance_apply"):
         try:
             thread, turn_id = _entry_thread(meta)
         except ValueError as error:
             binding_warning = str(error)
             print("orchd entry binding warning: " + binding_warning, file=sys.stderr)
-            thread = entry.get_entry(con, entry_id)["thread_id"]
+            row = con.execute("SELECT thread_id FROM entries WHERE id=?", (entry_id,)).fetchone()
+            thread = row["thread_id"] if row else None
             turn_id = turn.get("turn_id")
 
     if name == "foreground":
@@ -1070,13 +1074,19 @@ def entry_call(name, args, meta, con, rt, entry_id, *, per_thread=False):
         if name == "orch_op_status":
             return entry_ops.public(entry_ops.read(args["op_id"]) if args.get("op_id") else entry_ops.latest())
         if name in ("instance_check", "instance_apply"):
-            return entry_ops.start(name, entry_id=entry_id, thread=thread, commit=args.get("commit"),
-                                   expected_receipt=args.get("expected_receipt"))
+            result = entry_ops.start(name, entry_id=entry_id, thread=thread, commit=args.get("commit"),
+                                     expected_receipt=args.get("expected_receipt"))
+            if binding_warning:
+                result["binding_warning"] = binding_warning
+            return result
         restart = args.get("restart", True)
         if not isinstance(restart, bool):
             raise ValueError("restart must be true or false")
-        return entry_ops.start("restart" if name == "orch_restart" else "upgrade", entry_id=entry_id,
-                               thread=thread, restart=restart)
+        result = entry_ops.start("restart" if name == "orch_restart" else "upgrade", entry_id=entry_id,
+                                 thread=thread, restart=restart)
+        if binding_warning:
+            result["binding_warning"] = binding_warning
+        return result
     result = entry.status(con, rt, entry_id, thread, bind_thread=binding_warning is None)
     if per_thread:
         result["started_new_orch"] = created

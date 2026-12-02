@@ -35,6 +35,9 @@ class EntryInstanceOpsTest(unittest.TestCase):
         reader = patch.object(instances, "read_receipt", return_value=(self.receipt, CURRENT))
         self.reader = reader.start()
         self.addCleanup(reader.stop)
+        caller = patch.object(mcp_server, "_entry_thread", return_value=("desktop-thread", None))
+        caller.start()
+        self.addCleanup(caller.stop)
         self.spawned = []
         spawn = patch.object(entry_ops, "_spawn", self.spawn)
         spawn.start()

@@ -199,7 +199,7 @@ class EntryToolTest(unittest.TestCase):
     def test_restart_upgrade_and_status_through_the_entry(self):
         self.assertEqual(json.loads(self.call("orch_op_status")["content"][0]["text"])["state"], "none")
         launched = []
-        with patch.object(entry_ops, "_spawn", lambda argv, log: launched.append(argv) or SimpleNamespace(pid=1)):
+        with patch.object(mcp_server, "_entry_thread", return_value=("desk-1", None)), patch.object(entry_ops, "_spawn", lambda argv, log: launched.append(argv) or SimpleNamespace(pid=1)):
             started = self.call("orch_upgrade", {"restart": False})
         self.assertNotIn("isError", started)
         op = started["structuredContent"]
