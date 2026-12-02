@@ -135,6 +135,26 @@ class ChannelLayoutTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "symlink"):
             channel_layout.plan(home=self.home, env=self.env)
 
+    @unittest.skipUnless(__import__("sys").platform == "darwin", "macOS system aliases only")
+    def test_macos_system_symlink_ancestor_is_accepted(self):
+        for prefix in ("/var/tmp", "/tmp"):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory(dir=prefix) as directory:
+                channel_layout.plan(home=directory, env={"ORCHD_ROOT": directory, "ORCHD_HOME": directory})
+
+    def test_symlink_inside_managed_root_is_rejected(self):
+        root = self.home / "custom/channel"
+        root.mkdir(parents=True)
+        channel_layout._make_private(root)
+        target = self.home / "outside"
+        target.mkdir()
+        try:
+            (root / "slack").symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"creating Windows symlink unavailable: {error}")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            channel_layout.plan(home=self.home, env=self.env)
+        self.assertFalse((self.home / "state").exists())
+
     def test_secret_bearing_explicit_legacy_manifest_is_not_backed_up(self):
         legacy = self.home / "legacy.toml"
         legacy.write_text('[source]\ntoken = "synthetic-sensitive-value"\n', encoding="utf-8")
