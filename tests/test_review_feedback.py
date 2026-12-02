@@ -44,11 +44,11 @@ class ReviewFeedbackTests(unittest.TestCase):
         calls = []
         def run(argv, **kwargs):
             calls.append(argv)
-            return CompletedProcess(argv, 0, json.dumps(responses[len(calls) - 1]), '')
+            return CompletedProcess(argv, 0, '\n'.join(json.dumps(page) for page in responses[len(calls) - 1]), '')
         with patch('subprocess.run', side_effect=run), redirect_stdout(StringIO()) as out:
             self.assertEqual(cli.main(['review-feedback', 'owner/repo', '42', '--json']), 0)
         self.assertEqual(len(json.loads(out.getvalue())), 4)
-        self.assertTrue(all('--paginate' in call and '--slurp' in call for call in calls))
+        self.assertTrue(all('--paginate' in call and '--slurp' not in call for call in calls))
 
     def test_filters_do_not_hide_replies_used_for_answering(self):
         data = json.loads((Path(__file__).parent / 'fixtures/review_feedback/data.json').read_text())
@@ -60,8 +60,23 @@ class ReviewFeedbackTests(unittest.TestCase):
 
     def test_recorded_gh_issue_comment_pages(self):
         from subprocess import CompletedProcess
-        recorded = (Path(__file__).parent / 'fixtures/review_feedback/issue-comments-gh.json').read_text()
+        recorded_pages = json.loads((Path(__file__).parent / 'fixtures/review_feedback/issue-comments-gh.json').read_text())
+        recorded = '\n'.join(json.dumps(page) for page in recorded_pages)
         with patch('subprocess.run', return_value=CompletedProcess([], 0, recorded, '')):
             comments = review_feedback._rest('repos/example/project/issues/42/comments?per_page=100', 'example/project')
         self.assertTrue(comments)
         self.assertTrue(all('body' in item and 'created_at' in item for item in comments))
+
+    def test_graph_pages_and_nested_comments_use_utf8(self):
+        from subprocess import CompletedProcess
+        def graph(nodes):
+            return {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': nodes}}}}}
+        row = {'id': 'thread', 'isResolved': False, 'comments': {'nodes': [], 'pageInfo': {'hasNextPage': True, 'endCursor': 'cursor'}}}
+        more = {'data': {'node': {'comments': {'nodes': [{'databaseId': 2}], 'pageInfo': {'hasNextPage': False}}}}}
+        responses = ['\n'.join(json.dumps(x) for x in [graph([row]), graph([])]), json.dumps(more)]
+        with patch('subprocess.run', side_effect=[CompletedProcess([], 0, x, '') for x in responses]) as run:
+            self.assertEqual(review_feedback._threads('owner/repo', 1)[0]['comments']['nodes'], [{'databaseId': 2}])
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs['encoding'], 'utf-8')
+            self.assertEqual(call.kwargs['errors'], 'replace')
+            self.assertNotIn('--slurp', call.args[0])

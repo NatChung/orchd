@@ -41,10 +41,10 @@ class WatchTest(unittest.TestCase):
 
     def test_paginated_gh_json_and_read_only_command(self):
         pages = [[{'number': 1}], [{'number': 2}]]
-        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(pages), stderr='')
+        result = subprocess.CompletedProcess([], 0, stdout='\n'.join(json.dumps(page) for page in pages), stderr='')
         with patch('orchd.pr_watch.subprocess.run', return_value=result) as run:
             self.assertEqual(pr_watch._get('repos/o/r/pulls?state=open'), pages[0] + pages[1])
-        self.assertEqual(run.call_args.args[0], ['gh', 'api', '--paginate', '--slurp', 'repos/o/r/pulls?state=open'])
+        self.assertEqual(run.call_args.args[0], ['gh', 'api', '--paginate', 'repos/o/r/pulls?state=open'])
 
     def test_approval_and_comment_decisions_remain_distinct(self):
         pr = dict(number=1, title='AI', html_url='pr', user={'login': 'author'},
@@ -115,3 +115,19 @@ class WatchTest(unittest.TestCase):
         with patch.object(pr_watch, '_get', side_effect=data):
             result = pr_watch.watch(['owner/repo'])[0]
         self.assertEqual(sorted(c['body'] for c in result['unanswered']), ['lgtm', 'still open'])
+
+    def test_utf8_bytes_with_non_utf8_default_and_empty_results(self):
+        import locale
+        import sys
+        from orchd import review_feedback
+        real_run = subprocess.run
+        payload = json.dumps([{'body': '中文 😀'}], ensure_ascii=False).encode('utf-8')
+        def run(argv, **kwargs):
+            return real_run([sys.executable, '-c', 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))', payload.hex()], **kwargs)
+        with patch.object(locale, 'getpreferredencoding', return_value='cp950'), patch('subprocess.run', side_effect=run):
+            self.assertEqual(pr_watch._get('endpoint'), [{'body': '中文 😀'}])
+            self.assertEqual(review_feedback._rest('endpoint', 'o/r'), [{'body': '中文 😀'}])
+        for output, expected in [('[]', []), ('', []), ('{"id": 1}', {'id': 1}), ('[{"id": 1}]\n[{"id": 2}]', [{'id': 1}, {'id': 2}])]:
+            with self.subTest(output=output), patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+                self.assertEqual(pr_watch._get('endpoint'), expected)
+                self.assertEqual(review_feedback._rest('endpoint', 'o/r'), expected)
