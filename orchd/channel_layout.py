@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import tempfile
 import tomllib
 import uuid
@@ -43,6 +44,12 @@ def _check_path(path):
         except FileNotFoundError:
             continue
         if component.is_symlink() or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+            # macOS installs these root-owned aliases for its system directories.
+            if (sys.platform == "darwin" and component != path
+                    and str(component) in ("/var", "/tmp") and info.st_uid == 0
+                    and component.is_symlink()
+                    and os.readlink(component) == f"private{component}"):
+                continue
             raise ValueError(f"refusing symlink or reparse point: {component}")
 
 
