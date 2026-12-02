@@ -1,14 +1,15 @@
 """Read-only GitHub pull request review inventory."""
-import json
 import re
 import subprocess
 
+from .review_feedback import _pages
+
 
 def _get(endpoint):
-    result = subprocess.run(['gh', 'api', '--paginate', '--slurp', endpoint],
-                            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL)
-    pages = json.loads(result.stdout)
-    return [item for page in pages for item in page] if pages and isinstance(pages[0], list) else pages[0]
+    result = subprocess.run(['gh', 'api', '--paginate', endpoint],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, stdin=subprocess.DEVNULL)
+    pages = list(_pages(result.stdout))
+    return [item for page in pages for item in page] if pages and isinstance(pages[0], list) else (pages[0] if pages else [])
 
 
 def watch(repos, task_branches=None, accounts=()):

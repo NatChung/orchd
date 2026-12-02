@@ -5,12 +5,23 @@ import os
 import re
 import subprocess
 
+def _pages(output):
+    decoder = json.JSONDecoder()
+    position = 0
+    while position < len(output):
+        position = len(output) - len(output[position:].lstrip())
+        if position == len(output):
+            break
+        page, position = decoder.raw_decode(output, position)
+        yield page
+
+
 def _rest(endpoint, repo):
-    result = subprocess.run(['gh', 'api', '--paginate', '--slurp', endpoint],
-                            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
+    result = subprocess.run(['gh', 'api', '--paginate', endpoint],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, stdin=subprocess.DEVNULL,
                             env={**os.environ, 'GH_REPO': repo})
-    pages = json.loads(result.stdout)
-    return [item for page in pages for item in page] if pages and isinstance(pages[0], list) else pages[0]
+    pages = list(_pages(result.stdout))
+    return [item for page in pages for item in page] if pages and isinstance(pages[0], list) else (pages[0] if pages else [])
 
 _QUERY = '''query($owner:String!, $repo:String!, $number:Int!, $endCursor:String) {
   repository(owner:$owner, name:$repo) { pullRequest(number:$number) {
@@ -23,12 +34,12 @@ _QUERY = '''query($owner:String!, $repo:String!, $number:Int!, $endCursor:String
 
 def _threads(repo, number):
     owner, name = repo.split('/')
-    result = subprocess.run(['gh', 'api', 'graphql', '--paginate', '--slurp', '-f', 'query=' + _QUERY,
+    result = subprocess.run(['gh', 'api', 'graphql', '--paginate', '-f', 'query=' + _QUERY,
                              '-f', 'owner=' + owner, '-f', 'repo=' + name, '-F', 'number=' + str(number)],
-                            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, stdin=subprocess.DEVNULL,
                             env={**os.environ, 'GH_REPO': repo})
     threads = []
-    for page in json.loads(result.stdout):
+    for page in _pages(result.stdout):
         if page.get('errors'):
             raise ValueError(str(page['errors']))
         rows = page['data']['repository']['pullRequest']['reviewThreads']['nodes']
@@ -40,7 +51,7 @@ def _threads(repo, number):
                 } } }'''
                 more = subprocess.run(['gh', 'api', 'graphql', '-f', 'query=' + query,
                                        '-f', 'id=' + row['id'], '-f', 'cursor=' + info['endCursor']],
-                                      capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, stdin=subprocess.DEVNULL,
                                       env={**os.environ, 'GH_REPO': repo})
                 page = json.loads(more.stdout)
                 if page.get('errors'):
