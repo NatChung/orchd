@@ -341,6 +341,12 @@ For quote-only calls, the quoted worker body is checked instead of the quote pre
 MCP warnings appear only in the result, after validation succeeds; they are not
 also printed to stderr. Warnings do not mean the question was rejected or approved.
 
+### Privileged help and machine capabilities
+
+Before asking Operator to run a privileged command, check and try suitable self-serve options within the task's authorization. For example, try a user-scope Node.js install or a portable archive with the user PATH before a machine-wide install. Check whether an existing WSL distro permits passwordless `wsl -u root` and whether a container in WSL can provide a service such as SQL Server; do not request another distro if the existing solution suffices. On macOS and Linux apply the same principle before asking for sudo. Existing scope and approval rules still apply.
+
+Discover capabilities from the current environment and any available local machine notes kept outside the repository (for example, a user-maintained home-directory note). Recorded facts are hints, not proof: verify availability and permissions now, without assuming access or committing machine-specific configuration. If Windows UAC is unavoidable, prepare and review a single `Start-Process -Verb RunAs` command so Operator only needs to approve the prompt. The question must include the command and explain which suitable options were tried and why they failed.
+
 Home rules are updated automatically after program upgrade, using versioned steps, backups and managed blocks. See [migration behavior](upgrade-migrations.md) for `orchd upgrade --dry-run`, `--migrations-only`, custom paths and legacy first-run instructions.
 
 
