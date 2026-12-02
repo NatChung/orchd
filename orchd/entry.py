@@ -118,6 +118,16 @@ def bind(con, rt, orch_id, entry_id=DEFAULT_ENTRY, force=False, *, in_transactio
     return dict(entry_id=entry_id, orch_id=orch_id, model=orch["model"], orch_health=health, notice=notice)
 
 
+def clear_thread(con, entry_id=DEFAULT_ENTRY):
+    """Clear a legacy thread binding; a verified Desktop call can bind it again."""
+    if is_per_chat_id(entry_id):
+        raise ValueError("per-chat entries are managed by Desktop")
+    with store.immediate(con):
+        current = get_entry(con, entry_id)
+        con.execute("UPDATE entries SET thread_id=NULL, thread_seen_at=NULL WHERE id=?", (entry_id,))
+    return {"entry_id": entry_id, "cleared_thread_id": current["thread_id"]}
+
+
 def touch(con, entry_id, thread):
     """Record the Desktop thread now calling as the entry's thread; a different one means the entry reopened."""
     if not thread:

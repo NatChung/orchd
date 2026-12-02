@@ -318,6 +318,7 @@ def build_parser():
     how.add_argument("--new", action="store_true", help="start a new Claude Orch and bind the interface to it")
     how.add_argument("--to", metavar="ORCH_ID", help="bind the interface to this live Claude Orch")
     how.add_argument("--status", action="store_true", help="read-only: binding, Orch health, questions, delivery")
+    how.add_argument("--clear-thread", action="store_true", help="clear the saved Desktop thread for verified rebinding")
     entry_parser = sub.add_parser("entry", help="entry messages and local-only issue threads")
     entry_actions = entry_parser.add_subparsers(dest="entry_action", required=True)
     thread = entry_actions.add_parser("thread", help="read threads from a private DB/WAL copy")
@@ -1356,8 +1357,19 @@ def main(argv=None):
         try:
             if args.status:
                 result = entry.snapshot(con, rt, args.entry)
+                if result["thread_id"]:
+                    from orchd.mcp_server import _entry_thread
+                    try:
+                        _entry_thread({"threadId": result["thread_id"]})
+                        result["thread_rollout"] = "verified"
+                    except ValueError:
+                        result["thread_rollout"] = "unverified"
+                else:
+                    result["thread_rollout"] = "unbound"
             elif entry.is_per_chat_id(args.entry):
                 raise ValueError("per-chat entries are managed by Desktop; use --status to inspect")
+            elif args.clear_thread:
+                result = entry.clear_thread(con, args.entry)
             elif args.to:
                 result = entry.bind(con, rt, args.to, args.entry, force=True)
             else:

@@ -671,6 +671,33 @@ class EntryTest(unittest.TestCase):
             self.assertIn("binding_warning", json.loads(result["content"][0]["text"]))
             self.assertEqual(entry.get_entry(self.con, "desktop")["thread_id"], real)
 
+    def test_lifecycle_tools_reject_unverified_thread_and_keep_binding(self):
+        from orchd import entry_ops
+        real = "01a1cdb0-2204-7331-8dd5-b5e7b8e8086b"
+        wrong = "01a1cdb0-2310-7f10-be70-1f1a6dd5f000"
+        entry.touch(self.con, "desktop", real)
+        with patch.dict(os.environ, {"ORCHD_CODEX_SESSIONS": str(Path(self.tmp.name) / "missing")}), patch.object(entry_ops, "start", return_value={"state": "queued"}) as start:
+            for name in ("orch_restart", "orch_upgrade", "instance_check", "instance_apply"):
+                with self.subTest(name=name):
+                    result = self.entry_call(name, thread=wrong)
+                    self.assertIn("binding_warning", result["structuredContent"])
+                    self.assertEqual(start.call_args.kwargs["thread"], real)
+                    self.assertEqual(entry.get_entry(self.con, "desktop")["thread_id"], real)
+
+    def test_clear_thread_then_verified_status_rebinds(self):
+        old = "01a1cdb0-2310-7f10-be70-1f1a6dd5f000"
+        real = "01a1cdb0-2204-7331-8dd5-b5e7b8e8086b"
+        root = Path(self.tmp.name) / "sessions"
+        root.mkdir()
+        (root / f"rollout-2026-11-12T00-00-00-{real}.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": real}}) + "\n")
+        entry.touch(self.con, "desktop", old)
+        self.assertEqual(entry.clear_thread(self.con)["cleared_thread_id"], old)
+        self.assertIsNone(entry.get_entry(self.con, "desktop")["thread_id"])
+        with patch.dict(os.environ, {"ORCHD_CODEX_SESSIONS": str(root)}):
+            self.entry_call("status", thread=real)
+        self.assertEqual(entry.get_entry(self.con, "desktop")["thread_id"], real)
+
     def test_wrong_mcp_thread_with_unique_turn_relays_from_real_rollout(self):
         real = "01a1cdb0-2204-7331-8dd5-b5e7b8e8086b"
         wrong = "01a1cdb0-2310-7f10-be70-1f1a6dd5f000"
@@ -1006,6 +1033,15 @@ class BindingCliTest(unittest.TestCase):
             self.assertEqual((code, json.loads(out)["orch_id"]), (0, orch))
             code, out, _ = run("binding", "--status")
             self.assertEqual((code, json.loads(out)["orch_id"]), (0, orch))
+            entry.touch(con, "desktop", "01a1cdb0-2310-7f10-be70-1f1a6dd5f000")
+            with patch.dict(os.environ, {"ORCHD_CODEX_SESSIONS": str(Path(tmp) / "missing")}):
+                code, out, _ = run("binding", "--status")
+            self.assertEqual((code, json.loads(out)["thread_rollout"]), (0, "unverified"))
+            code, out, _ = run("binding", "--clear-thread")
+            self.assertEqual((code, json.loads(out)["cleared_thread_id"]),
+                             (0, "01a1cdb0-2310-7f10-be70-1f1a6dd5f000"))
+            code, out, _ = run("binding", "--status")
+            self.assertEqual(json.loads(out)["thread_rollout"], "unbound")
             con2 = store.connect(Path(tmp) / "orchd.db")
             self.assertEqual(entry.get_entry(con2, "desktop")["orch_id"], orch)
             for old in ("interface", "entry-bind", "entry-status"):
