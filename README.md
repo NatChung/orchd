@@ -124,6 +124,11 @@ These are defaults. Wherever this README, the Orch home's `AGENTS.md` and `PROJE
 projects_dir = "~/GitProjects"
 ```
 
+Model defaults live in the same profile config. Edit `[orch].model` for new Claude Orchs and
+`[worker].model` for the default worker alias. Use `[models.<alias>]` to edit a worker model's ID.
+`orchd config show` reports the effective settings. See [Orch model selection](docs/commands.md#orch-model-setting)
+and [worker model selection](docs/commands.md#worker-model-setting).
+
 `init.toml` controls extra paths the Orch home can read and apps to disable. Set these for your own work scope; the example includes no real connector IDs:
 
 ```toml

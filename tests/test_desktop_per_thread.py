@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from orchd import bootstrap, core, entry, mcp_server, store
+from orchd import bootstrap, config, core, entry, mcp_server, store
 from orchd.runtime import Runtime
 from tests.test_orchd import FakeRuntime
 
@@ -102,6 +102,20 @@ class DesktopPerThreadTest(unittest.TestCase):
         return core.dispatch(self.con, self.rt, orch_thread=owner, repo=f"demo-{label}",
                              title=f"Task {label}", instructions="isolated", done_when="answered",
                              model="sonnet", model_reason="fixture", task_type="outward")["id"]
+
+    def test_new_chat_reads_the_current_orch_model_and_reopen_keeps_existing_model(self):
+        config.set_value("orch-model", "claude-custom-1")
+        chat_a, chat_b = self.chat(), self.chat()
+        turn_a = self.user_turn(chat_a, "first chat")
+        a = self.data(self.desktop(chat_a, turn_a, "status"))["orch_id"]
+        self.assertEqual(store.get_orch(self.con, a)["model"], "claude-custom-1")
+
+        config.set_value("orch-model", "sonnet")
+        turn_b = self.user_turn(chat_b, "second chat")
+        b = self.data(self.desktop(chat_b, turn_b, "status"))["orch_id"]
+        self.assertEqual(store.get_orch(self.con, b)["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.data(self.desktop(chat_a, turn_a, "status"))["orch_id"], a)
+        self.assertEqual(store.get_orch(self.con, a)["model"], "claude-custom-1")
 
     def test_new_chats_reopen_and_dispatch_independent_work_and_answers(self):
         chat_a, chat_b = self.chat(), self.chat()

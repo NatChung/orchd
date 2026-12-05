@@ -7,18 +7,18 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from orchd import cli
-from orchd.runtime import DEFAULT_ORCH_MODEL, ORCH_MODELS
+from orchd.runtime import ORCH_MODELS
 
 
 class OrchCommandsTest(unittest.TestCase):
     def commands(self):
-        for model in (None, *ORCH_MODELS):
+        for model in (None, *ORCH_MODELS, "claude-custom-model-1"):
             for detach in (False, True):
                 flags = ([] if model is None else ["--model", model]) + (["--no-attach"] if detach else [])
-                yield ["orch", "start", *flags], "start", dict(model=model or DEFAULT_ORCH_MODEL, no_attach=detach)
+                yield ["orch", "start", *flags], "start", dict(model=model, no_attach=detach)
         yield ["orch", "stop", "old"], "stop", dict(orch_id="old")
         for old in ([], ["old"]):
-            for model in (None, *ORCH_MODELS):
+            for model in (None, *ORCH_MODELS, "claude-custom-model-1"):
                 for dry in (False, True):
                     flags = ([] if model is None else ["--model", model]) + (["--dry-run"] if dry else [])
                     yield ["orch", "restart", *old, *flags], "restart", dict(old_id=old[0] if old else None, model=model, dry_run=dry)

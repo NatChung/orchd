@@ -16,7 +16,7 @@ class ConfigTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name) / "cfg"
-        env = {k: v for k, v in os.environ.items() if k not in ("ORCHD_WORKER_MODEL", "ORCHD_CONFIG_FILE")}
+        env = {k: v for k, v in os.environ.items() if k not in ("ORCHD_WORKER_MODEL", "ORCHD_ORCH_MODEL", "ORCHD_CONFIG_FILE")}
         env.update(ORCHD_CONFIG_DIR=str(self.dir), ORCHD_HOME=self.tmp.name)
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
@@ -114,6 +114,23 @@ class ConfigTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ORCHD_WORKER_MODEL": "sonnet"}):
             shown = json.loads(self.run_cli("config", "show")[1])["worker-model"]
         self.assertEqual(shown, {"value": "sonnet", "source": "env"})
+
+    def test_orch_config_roundtrip_and_precedence(self):
+        self.write('[worker]\nmodel = "sol"\n')
+        self.assertEqual(self.run_cli("config", "get", "orch-model"), (0, "opus\n", ""))
+        self.assertEqual(self.run_cli("config", "set", "orch-model", "claude-custom-1")[0], 0)
+        shown = json.loads(self.run_cli("config", "show")[1])
+        self.assertEqual(shown["orch-model"], {"value": "claude-custom-1", "source": "file",
+                                                "model-id": "claude-custom-1"})
+        self.assertEqual(shown["worker-model"]["value"], "sol")
+        with mock.patch.dict(os.environ, {"ORCHD_ORCH_MODEL": "sonnet"}):
+            self.assertEqual(config.orch_model(), ("sonnet", "env"))
+            self.assertEqual(config.orch_model("opus"), ("opus", "flag"))
+        before = self.file.read_bytes()
+        self.assertEqual(self.run_cli("config", "set", "orch-model", "gpt-other")[0], 1)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(self.run_cli("config", "unset", "orch-model")[0], 0)
+        self.assertEqual(config.orch_model(), ("opus", "default"))
 
     def test_show_reports_the_file_path(self):
         self.assertEqual(json.loads(self.run_cli("config", "show")[1])["file"], str(self.file))
@@ -256,6 +273,7 @@ class ConfigTest(unittest.TestCase):
 
     # projects_dir shares the worker.model writer: same CRLF / mode / other-bytes guarantees
     def test_projects_dir_get_set_unset_and_show(self):
+        os.environ.pop("ORCHD_PROJECTS", None)  # this case tests the file without the suite-wide override
         root = Path(self.tmp.name) / "My Repos"
         self.assertEqual(self.run_cli("config", "set", "projects-dir", str(root))[0], 0)
         self.assertEqual(self.file.read_text(), f'projects_dir = "{root}"\n')
