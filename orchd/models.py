@@ -6,8 +6,8 @@
     quota = "codex"                # codex | claude: which quota bucket the alias draws on (default: its vendor)
     tier = 1                       # 1 default/cheap (auto picks here), 2 escalation, 3 further escalation
 
-Changing a worker's model is a config edit; a new process picks it up (a running MCP server keeps the catalog it read
-at start). A bad file raises ValueError naming it, so selection fails closed instead of using half a catalog.
+The catalog is reloaded when the config file changes. A bad file raises ValueError naming it,
+so selection fails closed instead of using half a catalog.
 """
 import re
 from collections.abc import Mapping

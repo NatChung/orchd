@@ -116,6 +116,13 @@ class RestartTest(unittest.TestCase):
         adopt.assert_not_called()
         self.assertEqual(self.rt.start_orch.call_args.args[1], ORCH_MODELS["opus"])
 
+    def test_restart_defaults_to_the_saved_full_claude_model_id(self):
+        self.con.execute("UPDATE orchs SET model=? WHERE id='old'", ("claude-custom-1",))
+        out = self.run_restart()
+        self.assertEqual(out["status"], "done", out)
+        self.assertEqual(out["model"], "claude-custom-1")
+        self.assertEqual(self.rt.start_orch.call_args.args[1], "claude-custom-1")
+
     def test_failed_stop_output_is_not_death_evidence(self):
         self.rt.stop_worker.side_effect = None  # stop silently fails, as check=False can do
         out = self.run_restart()
