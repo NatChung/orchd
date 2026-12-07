@@ -72,14 +72,22 @@ Removed entry points exit with code 2 and point to the new command. Without a su
 
 | Command and complete arguments | Description | Common example |
 | --- | --- | --- |
-| `orchd orch start [--model sonnet\|opus] [--no-attach]` | Start a Claude Orch and attach by default. | `orchd orch start --model sonnet` |
+| `orchd orch start [--model MODEL] [--no-attach]` | Start a Claude Orch and attach by default. | `orchd orch start --model sonnet` |
 | `orchd orch stop ORCH_ID` | Stop the named Claude Orch. | `orchd orch stop ORCH_ID` |
-| `orchd orch restart [OLD_ID] [--model sonnet\|opus] [--dry-run]` | Replace an Orch, adopt its open tasks and rebind its Desktop entry. | `orchd orch restart` |
+| `orchd orch restart [OLD_ID] [--model MODEL] [--dry-run]` | Replace an Orch, adopt its open tasks and rebind its Desktop entry. | `orchd orch restart` |
 | `orchd orch list [--all] [--json] [--restore ORCH_ID]` | List live/resumable Orchs; restore clears archival and resets death observation. | `orchd orch list` |
 | `orchd orch attach ORCH_ID [--viewer]` | Attach to an existing Orch; resume its conversation if idle. | `orchd orch attach ORCH_ID` |
 | `orchd adopt NEW_ORCH (TASK_ID ... [--from OLD_ORCH] \| --from OLD_ORCH) [--force]` | Operator: transfer open tasks to another Orch. | `orchd adopt NEW_ORCH --from OLD_ORCH` |
 
-`orch start` defaults to opus; `--no-attach` only starts it. `orch list` hides dead, unknown and archived Orchs by default; `--all` includes them and `--json` emits the complete inventory. `orch attach --viewer` opens Ghostty. After `NEW_ORCH`, provide at least one `TASK_ID` or `--from OLD_ORCH`; both may be used together. `adopt --from` transfers all open tasks or limits named task IDs; `--force` also permits transfer from an alive/unknown owner and notifies it.
+`orch start` uses `[orch].model`, with `opus` as the factory default; `--no-attach` only starts it. `orch list` hides dead, unknown and archived Orchs by default; `--all` includes them and `--json` emits the complete inventory. `orch attach --viewer` opens Ghostty. After `NEW_ORCH`, provide at least one `TASK_ID` or `--from OLD_ORCH`; both may be used together. `adopt --from` transfers all open tasks or limits named task IDs; `--force` also permits transfer from an alive/unknown owner and notifies it.
+
+### Orch model setting
+
+Set `[orch].model` in the active profile's `config.toml`. Use `opus`, `sonnet`, or a full Claude
+model ID. `orchd config set orch-model sonnet` edits the setting, and `orchd config show` reports its
+source and resolved model ID. Precedence is `--model`, `ORCHD_ORCH_MODEL`, the config file, then the factory default.
+This applies to new Orchs, including those created by per-chat Desktop entries. A resumed session or a
+restart without `--model` uses the existing Orch's recorded model.
 
 ## Desktop entry
 
@@ -226,7 +234,7 @@ orchd config get projects-dir       # effective project root (ORCHD_PROJECTS > f
 orchd config set projects-dir ~/projects   # absolute or ~/ path; same writer the first-run `orchd doctor` prompt uses
 ```
 
-`worker-model` and `projects-dir` are written by the same in-place editor: only that one line changes, CRLF and the
+`worker-model`, `orch-model`, and `projects-dir` are written by the same in-place editor: only that one line changes, CRLF and the
 file's mode are kept (a new file is 0600 in a 0700 directory), and it refuses to write when the result would not re-parse
 to the old data plus the one change.
 

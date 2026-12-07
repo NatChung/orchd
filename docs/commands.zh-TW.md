@@ -65,14 +65,21 @@ Orch 指令現在必須明確使用 `orch start|stop|restart|list|attach`。舊�
 
 | 指令與完整參數 | 說明 | 常用範例 |
 | --- | --- | --- |
-| `orchd orch start [--model sonnet\|opus] [--no-attach]` | 啟動 Claude Orch，預設直接 attach。 | `orchd orch start --model sonnet` |
+| `orchd orch start [--model MODEL] [--no-attach]` | 啟動 Claude Orch，預設直接 attach。 | `orchd orch start --model sonnet` |
 | `orchd orch stop ORCH_ID` | 停止指定的 Claude Orch。 | `orchd orch stop ORCH_ID` |
-| `orchd orch restart [OLD_ID] [--model sonnet\|opus] [--dry-run]` | 換新 Orch、接手未結任務，並重新綁定原有 Desktop 入口。 | `orchd orch restart` |
+| `orchd orch restart [OLD_ID] [--model MODEL] [--dry-run]` | 換新 Orch、接手未結任務，並重新綁定原有 Desktop 入口。 | `orchd orch restart` |
 | `orchd orch list [--all] [--json] [--restore ORCH_ID]` | 列出存活／可恢復的 Orch；restore 清除封存並重設死亡觀察期。 | `orchd orch list` |
 | `orchd orch attach ORCH_ID [--viewer]` | 連入既有 Orch，閒置時恢復對話。 | `orchd orch attach ORCH_ID` |
 | `orchd adopt NEW_ORCH (TASK_ID ... [--from OLD_ORCH] \| --from OLD_ORCH) [--force]` | Operator：將未結任務移交給另一個 Orch。 | `orchd adopt NEW_ORCH --from OLD_ORCH` |
 
-`orch start` 預設 model 為 opus；`--no-attach` 只啟動。`orch list` 預設隱藏死亡、未知與封存的 Orch；`--all` 顯示全部，`--json` 輸出完整 inventory。`orch attach --viewer` 開 Ghostty。`NEW_ORCH` 後必須至少給一個 `TASK_ID` 或 `--from OLD_ORCH`，也可兩者一起使用。`adopt --from` 可移交全部未結任務或限制指定 task ID；`--force` 也允許從存活或未知的 owner 移交並通知它。
+`orch start` 使用 `[orch].model`，出廠預設為 `opus`；`--no-attach` 只啟動。`orch list` 預設隱藏死亡、未知與封存的 Orch；`--all` 顯示全部，`--json` 輸出完整 inventory。`orch attach --viewer` 開 Ghostty。`NEW_ORCH` 後必須至少給一個 `TASK_ID` 或 `--from OLD_ORCH`，也可兩者一起使用。`adopt --from` 可移交全部未結任務或限制指定 task ID；`--force` 也允許從存活或未知的 owner 移交並通知它。
+
+### Orch 模型設定
+
+在這個 profile 的 `config.toml` 設定 `[orch]` 的 `model`，可用 `opus`、`sonnet` 或完整 Claude 模型 ID。
+`orchd config set orch-model sonnet` 寫入檔案，`orchd config show` 顯示設定來源和實際模型 ID。
+選擇順序是明確的 `--model`、`ORCHD_ORCH_MODEL`、設定檔、出廠預設。
+新開 Orch 包含 Desktop 每聊天模式的首次啟動。接回與普通重啟沿用既有 Orch 的模型，重啟時可用 `--model` 改選。
 
 ## Desktop 入口
 

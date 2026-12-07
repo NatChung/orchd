@@ -3,6 +3,8 @@
     projects_dir = "/Users/me/projects"   # top-level; env ORCHD_PROJECTS wins, see paths.projects_dir
     [worker]
     model = "sol"        # any alias of the model catalog (orchd.models); with nothing set anywhere, sonnet
+    [orch]
+    model = "opus"       # opus, sonnet, or a full Claude model id; with nothing set, opus
     [models.terra]       # optional: override/add worker models (id, vendor, tier); see orchd/models.py
     [interface]          # optional: model/effort `orchd init` writes into the Desktop interface's .codex/config.toml
     model = "gpt-6.1-terra"
@@ -11,7 +13,8 @@
 Worker model precedence: dispatch's explicit model (flag) > ORCHD_WORKER_MODEL (env) > config file > default.
 Every layer is validated even when a higher one wins; a bad value raises ValueError naming its source.
 Only None (flag) and an empty ORCHD_WORKER_MODEL count as "not given". A wrong-shaped file fails closed.
-Every write (worker.model, projects_dir; the doctor's first-run prompt uses it too) goes through one in-place edit of
+Orch model precedence: explicit model > ORCHD_ORCH_MODEL > [orch].model > opus.
+Every write (worker.model, orch.model, projects_dir; the doctor's first-run prompt uses it too) goes through one in-place edit of
 the one line (line endings, CRLF included, are kept byte for byte, a new file is 0600 in a 0700 directory, an existing file keeps its
 mode) and refuses (writing nothing) unless the re-parsed result equals the old data apart from that key, so nothing else is rewritten.
 ORCHD_CONFIG_FILE points at an exact file; it is a test/advanced hook and outranks ORCHD_CONFIG_DIR.
@@ -24,7 +27,7 @@ import tempfile
 from pathlib import Path
 
 from . import paths
-from .runtime import WORKER_MODELS
+from .runtime import DEFAULT_ORCH_MODEL, ORCH_MODELS, WORKER_MODELS
 
 try:
     import tomllib
@@ -32,7 +35,9 @@ except ImportError:  # Python < 3.11
     tomllib = None
 
 FACTORY_WORKER_MODEL = "sonnet"
-KEYS = {"worker-model": ("worker", "model"), "projects-dir": (None, "projects_dir")}  # (table or None for top level, key)
+# Settings editable through the CLI. None denotes a top-level key.
+KEYS = {"worker-model": ("worker", "model"), "orch-model": ("orch", "model"),
+        "projects-dir": (None, "projects_dir")}
 _ANY_TABLE = re.compile(r"^\s*\[")
 
 
@@ -78,6 +83,14 @@ def _check_model(value, source):
     return value
 
 
+def check_orch_model(value, source):
+    if not isinstance(value, str):
+        raise ValueError(f"{source}: Orch model must be a string")
+    if value not in ORCH_MODELS and not re.fullmatch(r"claude-[a-z0-9]+(?:[._-][a-z0-9]+)*", value):
+        raise ValueError(f"{source}: unknown model {value!r}; use opus, sonnet or a Claude model ID")
+    return value
+
+
 def _check_projects_dir(value, source):
     if not isinstance(value, str) or not value:
         raise ValueError(f"projects_dir in {source} must be a non-empty string")
@@ -86,7 +99,7 @@ def _check_projects_dir(value, source):
     return value
 
 
-_CHECKS = {"worker-model": _check_model, "projects-dir": _check_projects_dir}
+_CHECKS = {"worker-model": _check_model, "orch-model": check_orch_model, "projects-dir": _check_projects_dir}
 
 
 def _check(value, source, key="worker-model"):
@@ -119,6 +132,21 @@ def worker_model(explicit=None, env=None):
         if value is not None:
             return value, source
     return FACTORY_WORKER_MODEL, "default"
+
+
+def orch_model(explicit=None, env=None):
+    """(Claude alias or model ID, source) for a newly launched Orch."""
+    if explicit is not None:
+        return check_orch_model(explicit, "flag (Orch model)"), "flag"
+    env = os.environ if env is None else env
+    raw = env.get("ORCHD_ORCH_MODEL")
+    from_env = check_orch_model(raw, "ORCHD_ORCH_MODEL") if raw else None
+    from_file = _file_value(_read(env)[1], path(env), "orch-model")
+    if from_env is not None:
+        return from_env, "env"
+    if from_file is not None:
+        return from_file, "file"
+    return DEFAULT_ORCH_MODEL, "default"
 
 
 def worker_backend(model):
@@ -274,6 +302,8 @@ def get_value(key, env=None):
     env = os.environ if env is None else env
     if _key(key) == "worker-model":
         return worker_model(env=env)
+    if key == "orch-model":
+        return orch_model(env=env)
     if env.get("ORCHD_PROJECTS"):
         return str(paths.projects_dir(env=env)), "env"
     return str(paths.projects_dir(env=env)), ("file" if file_projects_dir(env) is not None else "default")
@@ -282,9 +312,11 @@ def get_value(key, env=None):
 def show(env=None):
     from . import models
     model, source = worker_model(env=env)
+    orch, orch_source = orch_model(env=env)
     projects, projects_source = get_value("projects-dir", env)
     return {"file": str(path(env)), "file-source": path_source(env),
             "worker-model": {"value": model, "source": source},
+            "orch-model": {"value": orch, "source": orch_source, "model-id": ORCH_MODELS.get(orch, orch)},
             "worker-backend": {"value": worker_backend(model), "source": "model-default"},
             "projects-dir": {"value": projects, "source": projects_source},
             "models": {a: dict(e) for a, e in models.catalog(env).items()},

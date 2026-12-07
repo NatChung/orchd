@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import limits, models, app_worker, intake, orch_revive, paths, question_summary, store, verify as verification, worker_health
 from .orch_health import owner_health
-from .runtime import (DEFAULT_ORCH_MODEL, ORCH_MODELS, WORKER_MODELS,
+from .runtime import (ORCH_MODELS, WORKER_MODELS,
                       UDSWriteUncertain, claude_job_alive, error_detail, worker_kind)
 
 
@@ -1393,15 +1393,17 @@ def orch_home():
     return paths.orch_home()
 
 
-def start_orch(con, rt, model_key=DEFAULT_ORCH_MODEL):
-    _choice("model", model_key, tuple(ORCH_MODELS))
+def start_orch(con, rt, model_key=None):
+    from . import config
+    key, _ = config.orch_model(model_key)
+    model = ORCH_MODELS.get(key, key)
     home = orch_home()
     if not rt.claude_trusted(home):
         raise ValueError(f"Claude has not trusted {home}. Run `claude` in that directory once and accept "
                          "the trust prompt, then run `orchd orch start` again.")
     orch_id = "o" + uuid.uuid4().hex[:7]
-    sock, job, session = rt.start_orch(orch_id, ORCH_MODELS[model_key], home)
-    return store.register_orch(con, orch_id, "claude", model=ORCH_MODELS[model_key], socket=sock,
+    sock, job, session = rt.start_orch(orch_id, model, home)
+    return store.register_orch(con, orch_id, "claude", model=model, socket=sock,
                                session_id=session, job_id=job)
 
 

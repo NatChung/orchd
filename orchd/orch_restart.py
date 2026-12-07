@@ -2,7 +2,7 @@
 import re
 import time
 
-from . import core, entry, intake, interface, inventory, store
+from . import config, core, entry, intake, interface, inventory, store
 from .orch_health import owner_health
 from .runtime import ORCH_MODELS
 
@@ -91,9 +91,14 @@ def restart(con, rt, old_id=None, model=None, dry_run=False):
         old = store.get_orch(con, old_id)
         if old is None or old["kind"] != "claude" or not old["job_id"]:
             raise ValueError("OLD_ID must identify a registered Claude Orch with a job")
-        model = model or next((k for k, v in ORCH_MODELS.items() if v == old["model"]), None)
-        if model not in ORCH_MODELS:
-            raise ValueError("old model is unsupported; specify --model explicitly")
+        if model is None:
+            model = next((k for k, v in ORCH_MODELS.items() if v == old["model"]), old["model"])
+            try:
+                config.check_orch_model(model, "saved Orch model")
+            except ValueError as error:
+                raise ValueError("old model is unsupported; specify --model explicitly") from error
+        else:
+            config.check_orch_model(model, "--model")
         rebind = bound is not None and bound["orch_id"] == old_id
         tasks = [t["id"] for t in store.open_tasks(con) if t["orch_thread"] == old_id]
         receipts = intake.received_of(con, [old_id])

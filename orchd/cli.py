@@ -1,9 +1,9 @@
 """orchd: Orch MCP server and the worker/operator command line.
 
   orchd mcp [--role orch|entry] [--entry NAME | --entry-per-thread]   run the MCP server for an Orch session, or for the Desktop entry (stdio)
-  orchd orch start [--model opus|sonnet] [--no-attach]   start a Claude Orch, then attach to it
+  orchd orch start [--model MODEL] [--no-attach]   start a Claude Orch, then attach to it
   orchd orch stop ID                          stop a Claude Orch
-  orchd orch restart [OLD_ID] [--model opus|sonnet] [--dry-run]
+  orchd orch restart [OLD_ID] [--model MODEL] [--dry-run]
                                               stop, confirm death, start, adopt, and rebind Desktop
   orchd init [--from OLD_ORCH_HOME] [--no-trust]   create Orch, interface and computer-use homes; trust Orch/interface in Codex
   orchd upgrade                               reinstall the uv-installed orchd at its source's newest commit
@@ -29,7 +29,7 @@
   orchd watch [--since HH:MM]                 live timeline of Orch <-> worker messages
   orchd summary [--since HH:MM]               per Orch: workers, models, questions, parallelism, tokens
   orchd stats [--since T] [--json]            per Orch x task_type: counts, rework, source-backed tokens, cost estimate
-  orchd config show|get KEY|set KEY VALUE|unset KEY   personal settings (worker-model, projects-dir); show prints each value's source
+  orchd config show|get KEY|set KEY VALUE|unset KEY   personal settings (worker-model, orch-model, projects-dir); show prints each value's source
   orchd doctor [--profile example] [--json] [--no-input]   machine check; first-run terminal setup; exit 1 required fail, 2 required unknown
   orchd adopt NEW_ORCH [TASK_ID...] [--from OLD_ORCH] [--force]   move open tasks to another Orch (operator only)
   orchd close ID                              stop a task's worker and clean its worktree if safe
@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 
 from orchd import core, store
-from orchd.runtime import DEFAULT_ORCH_MODEL, ORCH_MODELS, Runtime
+from orchd.runtime import Runtime
 
 
 class CommandParser(argparse.ArgumentParser):
@@ -154,15 +154,22 @@ def build_parser():
     rebind.add_argument("--to", dest="new_id", required=True, metavar="NEW_ORCH_ID")
     rebind.add_argument("--dry-run", action="store_true")
     orch = sub.add_parser("orch", help="start, stop, restart, list or attach an Orch")
+    def parse_orch_model(value):
+        from orchd import config
+        try:
+            return config.check_orch_model(value, "--model")
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from None
+
     def start_options(command):
-        command.add_argument("--model", default=DEFAULT_ORCH_MODEL,
-                             choices=list(ORCH_MODELS))
+        command.add_argument("--model", type=parse_orch_model,
+                             help="opus, sonnet, or a Claude model ID; defaults to the Orch setting")
         command.add_argument("--no-attach", action="store_true",
                              default=False)
 
     def restart_options(command):
         command.add_argument("old_id", nargs="?", help="defaults to the Desktop binding's Orch")
-        command.add_argument("--model", choices=list(ORCH_MODELS), help="defaults to the old Orch's model")
+        command.add_argument("--model", type=parse_orch_model, help="defaults to the old Orch's model")
         command.add_argument("--dry-run", action="store_true", help="read-only plan; no stop, start, adopt or rebind")
 
     def list_options(command):
@@ -558,7 +565,7 @@ def build_parser():
     adopt.add_argument("--force", action="store_true", help="also move from an alive or unknown owner, and tell it")
     sub.add_parser("close").add_argument("task_id")
     sub.add_parser("stuck-close", help="read-only: tasks stuck at 'close pending' with the last error and next step")
-    cfg = sub.add_parser("config", help="personal settings in ~/.config/orchd/config.toml (worker-model, projects-dir)")
+    cfg = sub.add_parser("config", help="personal settings in ~/.config/orchd/config.toml (worker-model, orch-model, projects-dir)")
     cfg_actions = cfg.add_subparsers(dest="config_action", required=True)
     cfg_actions.add_parser("show", help="every setting with its source: flag, env, file or default")
     cfg_actions.add_parser("get").add_argument("key")
@@ -1381,7 +1388,7 @@ def main(argv=None):
             elif args.to:
                 result = entry.bind(con, rt, args.to, args.entry, force=True)
             else:
-                result = entry.binding(con, rt, lambda: core.start_orch(con, rt, "opus"), args.new, args.entry)
+                result = entry.binding(con, rt, lambda: core.start_orch(con, rt), args.new, args.entry)
         except (ValueError, RuntimeError, OSError) as error:
             print(f"binding: {error}", file=sys.stderr)
             return 1
