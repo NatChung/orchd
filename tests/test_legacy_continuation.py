@@ -84,6 +84,10 @@ class LegacyContinuationTest(AppBase):
         self.assertEqual(proof['turn_id'],'native-original-turn')
         self.assertEqual(proof['report_digest'],task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}))
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM messages WHERE kind='progress'").fetchone()[0],1)
+        owner_before=dict(store.get_orch(self.con,task['orch_thread']))
+        with patch.dict(os.environ,{'ORCHD_WORKTREE':task['worktree']}),patch.object(self.rt,'send_uds',side_effect=FileNotFoundError):
+            self.assertFalse(legacy.worker_report(self.con,self.rt,self.id,'Full pending questions and draft status',request_key='original-key'))
+        self.assertEqual(dict(store.get_orch(self.con,task['orch_thread'])),owner_before)
         store.update_task(self.con,self.id,active_turn='next-turn')
         with patch.dict(os.environ,{'ORCHD_WORKTREE':task['worktree']}):
             with self.assertRaisesRegex(ValueError,'request turn'):

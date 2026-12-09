@@ -123,7 +123,19 @@ def worker_report(con, rt, task_id, text, *, request_key):
                     (mid,task_id,task['session_id'],task['generation'],turn_id,
                      task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}),
                      request_key,acceptance_id))
-    return core._wake(con,rt,task,mid,'progress: '+core._short(text.splitlines()[0]))
+    # Ordinary _wake may revive a retired owner. Legacy admission grants no
+    # authority to replace that controller or disturb its other held tasks.
+    try:
+        with store.task_delivery(con,[task_id,'orch:'+task['orch_thread']]):
+            owner=store.get_orch(con,task['orch_thread'])
+            if not owner or owner['kind']!='claude' or owner['stopped_at'] is not None:
+                raise RuntimeError('original owner unavailable; revival is not authorized')
+            con.execute('UPDATE messages SET recipient_orch=? WHERE id=?',(task['orch_thread'],mid))
+            rt.send_uds(owner['socket'],owner['session_id'],core.wake_text(task,'progress: '+core._short(text.splitlines()[0])))
+        return True
+    except Exception as exc:
+        con.execute('UPDATE messages SET wake_error=? WHERE id=?',(type(exc).__name__+': original owner notification held; no revival',mid))
+        return False
 
 
 def restore(con, task_id, *, expected, route):
