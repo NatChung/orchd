@@ -25,6 +25,16 @@ from . import core, entry, goals, inventory, issue_links, limits, paths, questio
 from .runtime import WORKER_MODELS, Runtime
 
 TOOLS = [
+    {"name": "delegated_review_read",
+     "description": "Read the complete native worker report and original source context for one review delegated to this exact Orch/session. Records a read receipt; does not dispatch, change task owner, approve or send.",
+     "inputSchema": {"type": "object", "additionalProperties": False,
+                     "required": ["review_id"], "properties": {"review_id": {"type": "string"}}}},
+    {"name": "delegated_review_approve",
+     "description": "Approve your exact plain-language reply after delegated_review_read. Requires this native Orch's delegated review, exact read version and complete worker evidence. Records approval only; the existing sender returns it to the immutable source thread.",
+     "inputSchema": {"type": "object", "additionalProperties": False,
+                     "required": ["review_id", "version", "body"], "properties": {
+                         "review_id": {"type": "string"}, "version": {"type": "string"},
+                         "body": {"type": "string", "minLength": 1, "maxLength": 5000}}}},
     {"name": "upgrade_probe",
      "description": "Acknowledge a local upgrade challenge using every property name actually visible on dispatch. "
                     "Creates no task and sends no message; only the replacement Orch may answer.",
@@ -252,6 +262,7 @@ TOOLS = [
 
 WORKFLOW_READ_TOOLS = ('workflow_list', 'workflow_show', 'workflow_render')
 WORKFLOW_QUERY_TOOLS = (*WORKFLOW_READ_TOOLS, 'workflow_run_show', 'workflow_run_template')
+DELEGATED_REVIEW_TOOLS = ('delegated_review_read', 'delegated_review_approve')
 TOOLS.extend([
     {'name': 'workflow_list', 'annotations': {'readOnlyHint': True},
      'description': 'List verified installed workflow pins and repo bindings for this config instance. No dispatch or caller registration.',
@@ -729,6 +740,16 @@ def intake_call(name, args, thread, con, rt=None):
 
 def call(name, args, thread, con, rt, sent=None, *, reply_id=None):
     name = normalize_tool_name(name)
+    if name in DELEGATED_REVIEW_TOOLS:
+        from . import delegated_reviews
+        if not thread or thread != os.environ.get('ORCHD_ORCH_ID'):
+            raise PermissionError('native delegated reviewer identity required')
+        fields = {'review_id'} if name == 'delegated_review_read' else {'review_id', 'version', 'body'}
+        if set(args) != fields:
+            raise ValueError('Unexpected or missing delegated review parameters')
+        if name == 'delegated_review_read':
+            return delegated_reviews.read(con, args['review_id'], rt=rt)
+        return delegated_reviews.approve(con, args['review_id'], version=args['version'], body=args['body'], rt=rt)
     if name == "upgrade_probe":
         from . import upgrade_probe
         if set(args) != {"op_id", "challenge", "dispatch_fields"}:
@@ -1178,7 +1199,7 @@ def handle(msg, con, rt, role="orch", entry_id=entry.DEFAULT_ENTRY, sent=None, *
                 thread = os.environ.get("ORCHD_ORCH_ID")
                 if not thread:
                     thread = meta.get("threadId") or (meta.get("x-codex-turn-metadata") or {}).get("thread_id")
-                    if thread and name not in ("list_orchs", "quota_status", *WORKFLOW_QUERY_TOOLS):
+                    if thread and name not in ("list_orchs", "quota_status", *WORKFLOW_QUERY_TOOLS, *DELEGATED_REVIEW_TOOLS):
                         store.register_orch(con, thread, "codex")
                 data = call(name, params.get("arguments") or {}, thread, con, rt, marks, reply_id=mid)
             result = core.inbox_result(data)

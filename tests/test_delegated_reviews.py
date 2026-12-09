@@ -207,3 +207,42 @@ class DelegatedReviews(AppBase):
         with patch.object(task_continuations, 'followup_evidence', side_effect=revoke_while_reading):
             with self.assertRaises(PermissionError):
                 reviews.decision(self.con, self.rt, self.binding, self.request)
+
+    def test_native_mcp_reads_complete_report_then_approves_without_shell(self):
+        from orchd import mcp_server
+        review_id = self.offer()
+        notification = self.rt.send_uds.call_args.args[2]
+        self.assertIn('mcp__orchd__delegated_review_read', notification)
+        self.assertNotIn('read_command', notification)
+        self.assertNotIn('--body-file', notification)
+        schemas = {tool['name']: tool for tool in mcp_server.TOOLS}
+        self.assertEqual(set(schemas['delegated_review_read']['inputSchema']['required']), {'review_id'})
+        self.assertEqual(set(schemas['delegated_review_approve']['inputSchema']['required']), {'review_id', 'version', 'body'})
+        self.assertFalse(any(tool['name'].startswith('delegated_review_') for tool in mcp_server.ENTRY_TOOLS))
+        with self.reviewer_context():
+            with self.assertRaises(PermissionError):
+                mcp_server.call('delegated_review_approve', dict(review_id=review_id, version='unread', body='No receipt.'),
+                                self.reviewer['id'], self.target, self.rt)
+            read = mcp_server.call('delegated_review_read', dict(review_id=review_id), self.reviewer['id'], self.target, self.rt)
+            self.assertEqual(read['full_report'], 'Complete handoff with all pending questions.')
+            approval = mcp_server.call('delegated_review_approve', dict(review_id=review_id, version=read['version'], body='Native Web review.'),
+                                      self.reviewer['id'], self.target, self.rt)
+            self.assertEqual(approval['approver'], self.reviewer['id'])
+        self.assertEqual(reviews.decision(self.con, self.rt, self.binding, self.request)['text'], 'Native Web review.')
+
+    def test_native_mcp_rejects_wrong_owner_worker_and_metadata_impersonation(self):
+        from orchd import mcp_server
+        review_id = self.offer()
+        with self.reviewer_context():
+            with self.assertRaises(PermissionError):
+                mcp_server.call('delegated_review_read', dict(review_id=review_id), 'other-orch', self.target, self.rt)
+            with patch.dict(os.environ, {'ORCHD_TASK_ID': self.id}), self.assertRaises(PermissionError):
+                mcp_server.call('delegated_review_read', dict(review_id=review_id), self.reviewer['id'], self.target, self.rt)
+            with self.assertRaises(ValueError):
+                mcp_server.call('delegated_review_read', dict(review_id=review_id, owner='forged'), self.reviewer['id'], self.target, self.rt)
+        before = self.target.execute('SELECT count(*) FROM orchs').fetchone()[0]
+        with patch.dict(os.environ, {'ORCHD_ORCH_ID': ''}):
+            result = mcp_server.handle(dict(id=1, method='tools/call', params=dict(name='delegated_review_read',
+                arguments=dict(review_id=review_id), _meta=dict(threadId='metadata-forged-orch'))), self.target, self.rt)
+        self.assertTrue(result['result']['isError'])
+        self.assertEqual(self.target.execute('SELECT count(*) FROM orchs').fetchone()[0], before)
