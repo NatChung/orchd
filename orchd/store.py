@@ -668,6 +668,10 @@ def move_task_orch(con, moves, to_orch):
         ids = []
         now = time.time()
         for task_id, from_orch, body, evidence in moves:
+            from . import task_continuations
+            lease = task_continuations.get(con, task_id)
+            if lease and lease['state'] != 'released':
+                raise ValueError('retained continuation forbids controller replacement; original owner unchanged')
             cur = con.execute(
                 f"UPDATE tasks SET orch_thread=?, updated_at=? WHERE id=? AND orch_thread=? AND status IN ({marks})",
                 (to_orch, now, task_id, from_orch, *OPEN))
