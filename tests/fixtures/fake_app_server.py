@@ -87,6 +87,11 @@ def main():
                 method, params, result = msg['method'], msg.get('params', {}), {}
                 if method == 'thread/start':
                     result = {'thread': {'id': 'thr'}}
+                elif method == 'thread/resume':
+                    log(event='thread/resume', thread=params['threadId'])
+                    result = {'thread': {'id': params['threadId']}}
+                elif method == 'thread/turns/list':
+                    result = {'data':[], 'nextCursor':None}
                 elif method == 'thread/read':
                     result = {'thread': {'id': 'thr', 'status': {'type': 'idle'}, 'turns': []}}
                 elif method == 'turn/start':
