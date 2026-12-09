@@ -128,6 +128,82 @@ def revoke(target_con, grant_id, *, reason):
     return dict(grant_id=grant_id, state='revoked')
 
 
+def reissue_failed_activation(source_con, target_con, *, task_id, previous_grant_id,
+                              authorization, reason, reviewer):
+    """Replace only a revoked, never-used activation with fresh Operator authority."""
+    legacy.operator_only()
+    if (not isinstance(authorization, str) or not authorization.strip()
+            or not isinstance(reason, str) or not reason.strip()
+            or set(reviewer) != {'id', 'session_id', 'job_id'} or not all(reviewer.values())):
+        raise ValueError('fresh authorization, reason and exact reviewer required')
+    old = target_con.execute('SELECT * FROM delegated_review_grants WHERE grant_id=?', (previous_grant_id,)).fetchone()
+    if (not old or old['enabled'] or old['digest'] != _sha(old['grant_json'])
+            or previous_grant_id != 'drg_' + _sha(old['grant_json'])):
+        raise PermissionError('exact revoked activation grant required')
+    previous = json.loads(old['grant_json'])
+    if (previous['task_id'] != task_id or previous['target_database'] != _path(target_con)
+            or reviewer['id'] != previous['reviewer']['id']
+            or authorization.strip() == previous['authorization'].strip()):
+        raise PermissionError('failed activation scope and reviewer identity must be preserved')
+    _source(source_con, previous)
+    task = store.get_task(source_con, task_id)
+    if (Path(_path(target_con)).is_relative_to(Path(_path(source_con)).parent)
+            or Path(_path(target_con)).is_relative_to(Path(task['worktree']).resolve())):
+        raise PermissionError('review authority must remain outside worker writable roots')
+    revocation = target_con.execute('SELECT * FROM delegated_review_revocations WHERE grant_id=?', (previous_grant_id,)).fetchone()
+    if not revocation or revocation['actor'] != 'operator':
+        raise PermissionError('native Operator revocation receipt required')
+    grant = dict(previous, authorization=authorization, reviewer=reviewer,
+                 supersedes=previous_grant_id, reissue_reason=reason)
+    _owner(target_con, grant)
+    raw = _json(grant)
+    grant_id, target_path = 'drg_' + _sha(raw), _path(target_con)
+    # Freeze the source input boundary while checking unused status and doing CAS.
+    # Target commits first; a crash before source commit replays the same audit/grant.
+    with store.task_delivery(source_con, [task_id]), store.immediate(source_con):
+        _source(source_con, previous)
+        task = store.get_task(source_con, task_id)
+        pointer = source_con.execute('SELECT * FROM delegated_review_targets WHERE task_id=?', (task_id,)).fetchone()
+        if (not pointer or pointer['target_database'] != target_path
+                or pointer['grant_id'] not in (previous_grant_id, grant_id)):
+            raise PermissionError('failed activation source pointer changed')
+        with store.immediate(target_con):
+            _owner(target_con, grant)
+            current = target_con.execute('SELECT * FROM delegated_review_grants WHERE grant_id=?', (previous_grant_id,)).fetchone()
+            if not current or current['enabled'] or current['grant_json'] != old['grant_json'] or current['digest'] != old['digest']:
+                raise PermissionError('revoked activation authority changed')
+            if target_con.execute('SELECT 1 FROM delegated_review_requests WHERE grant_id=? LIMIT 1', (previous_grant_id,)).fetchone():
+                raise PermissionError('used review grants cannot be reissued as failed activations')
+            target_con.execute('''CREATE TABLE IF NOT EXISTS delegated_review_reissues (
+                previous_grant_id TEXT PRIMARY KEY, new_grant_id TEXT NOT NULL UNIQUE,
+                authorization TEXT NOT NULL, reason TEXT NOT NULL, created_at REAL NOT NULL)''')
+            audit = target_con.execute('SELECT * FROM delegated_review_reissues WHERE previous_grant_id=?', (previous_grant_id,)).fetchone()
+            if audit and (audit['new_grant_id'], audit['authorization'], audit['reason']) != (grant_id, authorization, reason):
+                raise PermissionError('failed activation already reissued with different authority')
+            replacement = target_con.execute('SELECT * FROM delegated_review_grants WHERE grant_id=?', (grant_id,)).fetchone()
+            if pointer['grant_id'] == grant_id:
+                if (not audit or not replacement or not replacement['enabled']
+                        or replacement['grant_json'] != raw or replacement['digest'] != _sha(raw)):
+                    raise PermissionError('completed reissue authority changed or revoked')
+            else:
+                if (task['active_turn'] is not None or store.pending_answer_count(source_con, task_id)
+                        or source_con.execute("SELECT 1 FROM messages WHERE task_id=? AND kind='followup' AND created_at>=? LIMIT 1",
+                                              (task_id, old['created_at'])).fetchone()):
+                    raise PermissionError('accepted input or active work prevents unused activation reissue')
+                if replacement and (not replacement['enabled'] or replacement['grant_json'] != raw or replacement['digest'] != _sha(raw)):
+                    raise PermissionError('replacement activation changed or revoked')
+                target_con.execute('INSERT OR IGNORE INTO delegated_review_grants VALUES(?,?,?,1,?)',
+                                   (grant_id, raw, _sha(raw), time.time()))
+                target_con.execute('INSERT OR IGNORE INTO delegated_review_reissues VALUES(?,?,?,?,?)',
+                                   (previous_grant_id, grant_id, authorization, reason, time.time()))
+        changed = source_con.execute('''UPDATE delegated_review_targets SET grant_id=?
+            WHERE task_id=? AND target_database=? AND grant_id=?''',
+            (grant_id, task_id, target_path, previous_grant_id)).rowcount
+        if pointer['grant_id'] == previous_grant_id and changed != 1:
+            raise PermissionError('failed activation source compare-and-swap refused')
+    return dict(grant_id=grant_id, grant_digest=_sha(raw), reviewer_db=target_path, **grant)
+
+
 def _grant(con, grant_id):
     row = con.execute('SELECT * FROM delegated_review_grants WHERE grant_id=?', (grant_id,)).fetchone()
     if not row or not row['enabled'] or row['digest'] != _sha(row['grant_json']):

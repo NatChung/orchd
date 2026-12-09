@@ -246,3 +246,93 @@ class DelegatedReviews(AppBase):
                 arguments=dict(review_id=review_id), _meta=dict(threadId='metadata-forged-orch'))), self.target, self.rt)
         self.assertTrue(result['result']['isError'])
         self.assertEqual(self.target.execute('SELECT count(*) FROM orchs').fetchone()[0], before)
+
+
+class FailedActivationReissue(AppBase):
+    def setUp(self):
+        super().setUp()
+        clean = patch.dict(os.environ, {k: '' for k in ('ORCHD_TASK_ID', 'ORCHD_WORKTREE', 'ORCHD_ORCH_ID')})
+        clean.start()
+        self.addCleanup(clean.stop)
+        self.target_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.target_tmp.cleanup)
+        self.target = store.connect(Path(self.target_tmp.name) / 'web.db')
+        self.addCleanup(self.target.close)
+        self.reviewer = dict(id='web-reviewer', session_id='reviewer-session', job_id='reviewer-job')
+        store.register_orch(self.target, kind='claude', socket='/fixture/web.sock', **self.reviewer)
+        store.update_task(self.con, self.id, branch='original-branch')
+        self.idle()
+        task = store.get_task(self.con, self.id)
+        self.expected = {k: task[k] for k in store.ANSWER_TARGET_FIELDS}
+        self.route = dict(account='fixture', workspace='workspace', channel='web-channel', thread='1.2', project='web', repo=task['repo'])
+        legacy.authorize(self.con, self.id, expected=self.expected, authorization='original-operator', route=self.route)
+        self.grant = reviews.install(self.con, self.target, task_id=self.id, expected=self.expected,
+                                     route=self.route, authorization='failed-activation', reviewer=self.reviewer)
+
+    def reissue(self, **changes):
+        fields = dict(task_id=self.id, previous_grant_id=self.grant['grant_id'], authorization='fresh-activation',
+                      reason='Receiver failed before any input or review', reviewer=self.reviewer)
+        fields.update(changes)
+        return reviews.reissue_failed_activation(self.con, self.target, **fields)
+
+    def test_unused_revoked_activation_gets_new_authority_and_exact_replay(self):
+        protected = {table: [dict(r) for r in self.con.execute('SELECT * FROM ' + table)]
+                     for table in ('tasks', 'task_continuations', 'task_origins', 'legacy_continuation_grants')}
+        reviews.revoke(self.target, self.grant['grant_id'], reason='Activation rolled back')
+        source = self.con
+        class CrashBeforeSourceCommit:
+            def execute(self, sql, *args):
+                if sql.startswith('UPDATE delegated_review_targets SET grant_id='):
+                    raise RuntimeError('crash after destination authority commit')
+                return source.execute(sql, *args)
+        with self.assertRaisesRegex(RuntimeError, 'destination authority commit'):
+            reviews.reissue_failed_activation(CrashBeforeSourceCommit(), self.target,
+                task_id=self.id, previous_grant_id=self.grant['grant_id'], authorization='fresh-activation',
+                reason='Receiver failed before any input or review', reviewer=self.reviewer)
+        self.assertEqual(self.con.execute('SELECT grant_id FROM delegated_review_targets').fetchone()[0], self.grant['grant_id'])
+        replacement = self.reissue()
+        self.assertNotEqual(replacement['grant_id'], self.grant['grant_id'])
+        self.assertEqual(replacement['supersedes'], self.grant['grant_id'])
+        self.assertEqual(self.reissue(), replacement)
+        self.assertEqual(self.target.execute('SELECT enabled FROM delegated_review_grants WHERE grant_id=?', (self.grant['grant_id'],)).fetchone()[0], 0)
+        self.assertEqual(self.con.execute('SELECT grant_id FROM delegated_review_targets').fetchone()[0], replacement['grant_id'])
+        self.assertEqual(self.target.execute('SELECT count(*) FROM delegated_review_grants').fetchone()[0], 2)
+        self.assertEqual(self.target.execute('SELECT count(*) FROM delegated_review_reissues').fetchone()[0], 1)
+        self.assertEqual(protected, {table: [dict(r) for r in self.con.execute('SELECT * FROM ' + table)] for table in protected})
+        with self.assertRaises(PermissionError):
+            self.reissue(authorization='third-authority')
+        reviews.revoke(self.target, replacement['grant_id'], reason='Do not reactivate replacement')
+        with self.assertRaises(PermissionError):
+            self.reissue()
+
+    def test_active_or_ever_used_review_grant_cannot_be_reissued(self):
+        with self.assertRaises(PermissionError):
+            self.reissue()
+        self.target.execute('INSERT INTO delegated_review_requests VALUES(?,?,?,?,?,?,?,NULL,NULL,?)',
+                            ('existing-review', self.grant['grant_id'], 'existing-input', '{}', 'digest', 'pending', 'uuid', 0))
+        reviews.revoke(self.target, self.grant['grant_id'], reason='Used review stopped')
+        with self.assertRaisesRegex(PermissionError, 'used review'):
+            self.reissue()
+        self.assertEqual(self.target.execute('SELECT count(*) FROM delegated_review_grants').fetchone()[0], 1)
+
+    def test_wrong_pointer_or_reviewer_context_refuses_without_new_grant(self):
+        reviews.revoke(self.target, self.grant['grant_id'], reason='Activation rolled back')
+        with self.assertRaises(PermissionError):
+            self.reissue(reviewer=dict(self.reviewer, id='app-reviewer'))
+        with self.assertRaises(PermissionError):
+            self.reissue(reviewer=dict(self.reviewer, session_id='not-current'))
+        self.con.execute("UPDATE delegated_review_targets SET grant_id='another-grant'")
+        with self.assertRaises(PermissionError):
+            self.reissue()
+        self.assertEqual(self.target.execute('SELECT count(*) FROM delegated_review_grants').fetchone()[0], 1)
+
+    def test_fresh_operator_authority_and_no_accepted_input_are_required(self):
+        reviews.revoke(self.target, self.grant['grant_id'], reason='Activation rolled back')
+        with self.assertRaises(PermissionError):
+            self.reissue(authorization='failed-activation')
+        with patch.dict(os.environ, {'ORCHD_TASK_ID': self.id}), self.assertRaises(PermissionError):
+            self.reissue()
+        store.add_message(self.con, self.id, 'followup', 'Input was accepted after activation')
+        with self.assertRaisesRegex(PermissionError, 'accepted input'):
+            self.reissue()
+        self.assertEqual(self.target.execute('SELECT count(*) FROM delegated_review_grants').fetchone()[0], 1)
