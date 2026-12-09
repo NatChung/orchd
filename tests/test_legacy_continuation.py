@@ -59,3 +59,21 @@ class LegacyContinuationTest(AppBase):
         self.supervisor.rpc.call = lambda *a, **kw: {'thread':{'id':'other'}}
         with self.assertRaisesRegex(ValueError, 'session'):
             self.supervisor.resume_original()
+
+    def test_callback_records_exact_native_turn_and_full_report(self):
+        from orchd import legacy_continuations as legacy,task_origins
+        self.idle()
+        task=store.get_task(self.con,self.id)
+        expected={k:task[k] for k in store.ANSWER_TARGET_FIELDS}
+        with patch.dict(os.environ,{k:'' for k in ('ORCHD_TASK_ID','ORCHD_WORKTREE','ORCHD_ORCH_ID')}):
+            legacy.authorize(self.con,self.id,expected=expected,authorization='operator',route={'thread':'1'})
+        store.update_task(self.con,self.id,active_turn='native-original-turn')
+        with patch.dict(os.environ,{'ORCHD_WORKTREE':task['worktree']}):
+            legacy.worker_report(self.con,self.rt,self.id,'Full pending questions and draft status')
+        proof=self.con.execute('SELECT * FROM legacy_worker_report_receipts').fetchone()
+        report=self.con.execute('SELECT * FROM messages WHERE id=?',(proof['message_id'],)).fetchone()
+        self.assertEqual(proof['session_id'],expected['session_id'])
+        self.assertEqual(proof['turn_id'],'native-original-turn')
+        self.assertEqual(proof['report_digest'],task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}))
+        with patch.dict(os.environ,{'ORCHD_WORKTREE':'/different/worker'}):
+            with self.assertRaises(PermissionError):legacy.worker_report(self.con,self.rt,self.id,'Other worker')

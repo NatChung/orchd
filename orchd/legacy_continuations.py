@@ -72,6 +72,42 @@ def check(con, task_id, *, expected, route):
     return task
 
 
+def record_worker_report(con, task, message_id):
+    """Bind a native callback to the active original provider turn, if admitted."""
+    exists=con.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_continuation_grants'").fetchone()
+    if not exists or not con.execute('SELECT 1 FROM legacy_continuation_grants WHERE task_id=? AND enabled=1',
+                                     (task['id'],)).fetchone():
+        return
+    if task['backend'] != 'app-server' or not task['active_turn']:
+        raise ValueError('original worker report requires an active native turn')
+    row=con.execute('SELECT * FROM messages WHERE id=? AND task_id=?',(message_id,task['id'])).fetchone()
+    con.execute('''CREATE TABLE IF NOT EXISTS legacy_worker_report_receipts (
+        message_id INTEGER PRIMARY KEY,task_id TEXT NOT NULL,session_id TEXT NOT NULL,
+        generation TEXT NOT NULL,turn_id TEXT NOT NULL,report_digest TEXT NOT NULL)''')
+    con.execute('INSERT INTO legacy_worker_report_receipts VALUES(?,?,?,?,?,?)',
+        (message_id,task['id'],task['session_id'],task['generation'],task['active_turn'],
+         task_origins.digest({k:row[k] for k in ('task_id','kind','body','evidence','created_at')})))
+
+
+def worker_report(con, rt, task_id, text):
+    """Task-scoped native callback, without applying unrelated managed-home upgrades."""
+    from . import core
+    if not isinstance(text,str) or not text.strip():
+        raise ValueError('complete worker report required')
+    with store.task_delivery(con,[task_id]):
+        row=con.execute('SELECT grant_json FROM legacy_continuation_grants WHERE task_id=?',(task_id,)).fetchone()
+        if not row: raise PermissionError('legacy task grant required')
+        grant=json.loads(row[0])
+        expected={k:grant['worker'][k] for k in store.ANSWER_TARGET_FIELDS}
+        task=check(con,task_id,expected=expected,route=grant['route'])
+        if (not os.environ.get('ORCHD_WORKTREE') or
+                Path(os.environ['ORCHD_WORKTREE']).resolve() != Path(task['worktree']).resolve()):
+            raise PermissionError('original worker worktree required')
+        if not task['active_turn']:
+            raise ValueError('active original native turn required')
+        return core.progress(con,rt,task_id,text)
+
+
 def restore(con, task_id, *, expected, route):
     """Restart only a positively dead controller, retaining the logical attempt.
 
@@ -131,3 +167,18 @@ def restore(con, task_id, *, expected, route):
                 break
             time.sleep(.1)
         raise RuntimeError('same-session controller not ready; inspect '+str(directory/'supervisor.log'))
+
+
+if __name__ == '__main__':
+    import argparse
+    from .runtime import Runtime
+    parser=argparse.ArgumentParser(description='Task-scoped legacy continuation callback')
+    parser.add_argument('verb',choices=['worker-report'])
+    parser.add_argument('task_id')
+    parser.add_argument('text')
+    args=parser.parse_args()
+    connection=store.connect()
+    try:
+        print(json.dumps(dict(notified=worker_report(connection,Runtime(),args.task_id,args.text))))
+    finally:
+        connection.close()

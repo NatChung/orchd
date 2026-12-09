@@ -584,6 +584,8 @@ def report(con, rt, task_id, status, summary, evidence, output_file=None):
     with transaction:
         workflow_runs.guard_callback(con, task_id)
         mid = store.add_message(con, task_id, "report", f"{status}: {summary}", evidence)
+        from .legacy_continuations import record_worker_report
+        record_worker_report(con, task, mid)
         store.update_task(con, task_id, status=status)
         workflow_runs.observe_report(con, task_id=task_id, message_id=mid, status=status, output=output)
     return _wake(con, rt, task, mid, f"{status}: {_short(summary)}")
@@ -593,6 +595,8 @@ def progress(con, rt, task_id, text):
     """Interim update the Orch asked for or should know; the task keeps running."""
     task = store.get_task(con, task_id)
     mid = store.add_message(con, task_id, "progress", text)
+    from .legacy_continuations import record_worker_report
+    record_worker_report(con, task, mid)
     return _wake(con, rt, task, mid, f"progress: {_short(text.splitlines()[0] if text.strip() else text)}")
 
 
@@ -604,6 +608,8 @@ def ask(con, rt, task_id, question):
         task = store.get_task(con, task_id)
         question_summary.warn(question)
         mid = store.add_message(con, task_id, "question", question)
+        from .legacy_continuations import record_worker_report
+        record_worker_report(con, task, mid)
         store.update_task(con, task_id, status="question")
         workflow_runs.observe_question(con, task_id=task_id, message_id=mid)
     return _wake(con, rt, task, mid, f"question: {_short(question_summary.wake_note(question))}")
