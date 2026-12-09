@@ -72,25 +72,25 @@ def check(con, task_id, *, expected, route):
     return task
 
 
-def record_worker_report(con, task, message_id):
-    """Bind a native callback to the active original provider turn, if admitted."""
-    exists=con.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_continuation_grants'").fetchone()
-    if not exists or not con.execute('SELECT 1 FROM legacy_continuation_grants WHERE task_id=? AND enabled=1',
-                                     (task['id'],)).fetchone():
-        return
-    if task['backend'] != 'app-server' or not task['active_turn']:
-        raise ValueError('original worker report requires an active native turn')
-    row=con.execute('SELECT * FROM messages WHERE id=? AND task_id=?',(message_id,task['id'])).fetchone()
-    con.execute('''CREATE TABLE IF NOT EXISTS legacy_worker_report_receipts (
-        message_id INTEGER PRIMARY KEY,task_id TEXT NOT NULL,session_id TEXT NOT NULL,
-        generation TEXT NOT NULL,turn_id TEXT NOT NULL,report_digest TEXT NOT NULL)''')
-    con.execute('INSERT INTO legacy_worker_report_receipts VALUES(?,?,?,?,?,?)',
-        (message_id,task['id'],task['session_id'],task['generation'],task['active_turn'],
-         task_origins.digest({k:row[k] for k in ('task_id','kind','body','evidence','created_at')})))
+def report_turn(con, task, request_key):
+    acceptance=task_continuations.followup_for_key(con,task['id'],request_key,
+        expected={k:task[k] for k in store.ANSWER_TARGET_FIELDS})
+    if not acceptance:
+        raise ValueError('original callback request key required')
+    matches=[]
+    for delivery in con.execute("SELECT * FROM worker_deliveries WHERE task_id=? AND generation=? AND thread_id=? AND state='delivered'",
+                                (task['id'],task['generation'],task['session_id'])):
+        ids=json.loads(delivery['message_ids'])
+        if any((row:=con.execute('SELECT evidence FROM messages WHERE id=? AND task_id=?',(mid,task['id'])).fetchone())
+               and json.loads(row['evidence'] or '{}').get('followup_id')==acceptance['acceptance_id'] for mid in ids):
+            matches.append(delivery)
+    if len(matches)!=1 or not matches[0]['turn_id'] or matches[0]['turn_id']!=task['active_turn']:
+        raise ValueError('callback does not belong to the active original request turn')
+    return acceptance['acceptance_id'],matches[0]['turn_id']
 
 
-def worker_report(con, rt, task_id, text):
-    """Task-scoped native callback, without applying unrelated managed-home upgrades."""
+def worker_report(con, rt, task_id, text, *, request_key):
+    """Bind a callback to its immutable request; notify only after releasing the lock."""
     from . import core
     if not isinstance(text,str) or not text.strip():
         raise ValueError('complete worker report required')
@@ -103,9 +103,27 @@ def worker_report(con, rt, task_id, text):
         if (not os.environ.get('ORCHD_WORKTREE') or
                 Path(os.environ['ORCHD_WORKTREE']).resolve() != Path(task['worktree']).resolve()):
             raise PermissionError('original worker worktree required')
-        if not task['active_turn']:
-            raise ValueError('active original native turn required')
-        return core.progress(con,rt,task_id,text)
+        acceptance_id,turn_id=report_turn(con,task,request_key)
+        con.execute('''CREATE TABLE IF NOT EXISTS legacy_worker_report_receipts (
+            message_id INTEGER PRIMARY KEY,task_id TEXT NOT NULL,session_id TEXT NOT NULL,
+            generation TEXT NOT NULL,turn_id TEXT NOT NULL,report_digest TEXT NOT NULL,
+            request_key TEXT NOT NULL,acceptance_id INTEGER NOT NULL,UNIQUE(task_id,request_key))''')
+        old=con.execute('SELECT * FROM legacy_worker_report_receipts WHERE task_id=? AND request_key=?',
+                        (task_id,request_key)).fetchone()
+        with store.immediate(con):
+            if old:
+                mid=old['message_id']
+                report=con.execute('SELECT * FROM messages WHERE id=?',(mid,)).fetchone()
+                if not report or report['body']!=text or old['turn_id']!=turn_id:
+                    raise ValueError('original callback receipt conflict')
+            else:
+                mid=store.add_message(con,task_id,'progress',text)
+                report=con.execute('SELECT * FROM messages WHERE id=?',(mid,)).fetchone()
+                con.execute('INSERT INTO legacy_worker_report_receipts VALUES(?,?,?,?,?,?,?,?)',
+                    (mid,task_id,task['session_id'],task['generation'],turn_id,
+                     task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}),
+                     request_key,acceptance_id))
+    return core._wake(con,rt,task,mid,'progress: '+core._short(text.splitlines()[0]))
 
 
 def restore(con, task_id, *, expected, route):
@@ -155,18 +173,18 @@ def restore(con, task_id, *, expected, route):
         with store.immediate(con):
             con.execute('UPDATE legacy_controller_recoveries SET supervisor_identity=? WHERE id=?',(raw,rec))
             store.update_task(con,task_id,supervisor_identity=raw,job_id=str(child.pid))
-        end = time.monotonic()+35
-        while time.monotonic()<end:
-            current = check(con,task_id,expected=expected,route=route)
-            if app_worker.health(current) in ('active','idle'):
-                con.execute("UPDATE legacy_controller_recoveries SET state='ready' WHERE id=?",(rec,))
-                store.add_message(con,task_id,'legacy_controller_restored',json.dumps(
-                    dict(recovery_id=rec,session_id=task['session_id'],generation=task['generation'])))
-                return dict(restored=True,session_id=task['session_id'],recovery_id=rec)
-            if child.poll() is not None:
-                break
-            time.sleep(.1)
-        raise RuntimeError('same-session controller not ready; inspect '+str(directory/'supervisor.log'))
+    end = time.monotonic()+35
+    while time.monotonic()<end:
+        current = check(con,task_id,expected=expected,route=route)
+        if app_worker.health(current) in ('active','idle'):
+            con.execute("UPDATE legacy_controller_recoveries SET state='ready' WHERE id=?",(rec,))
+            store.add_message(con,task_id,'legacy_controller_restored',json.dumps(
+                dict(recovery_id=rec,session_id=task['session_id'],generation=task['generation'])))
+            return dict(restored=True,session_id=task['session_id'],recovery_id=rec)
+        if child.poll() is not None:
+            break
+        time.sleep(.1)
+    raise RuntimeError('same-session controller not ready; inspect '+str(directory/'supervisor.log'))
 
 
 if __name__ == '__main__':
@@ -176,9 +194,10 @@ if __name__ == '__main__':
     parser.add_argument('verb',choices=['worker-report'])
     parser.add_argument('task_id')
     parser.add_argument('text')
+    parser.add_argument('--request-key',required=True)
     args=parser.parse_args()
     connection=store.connect()
     try:
-        print(json.dumps(dict(notified=worker_report(connection,Runtime(),args.task_id,args.text))))
+        print(json.dumps(dict(notified=worker_report(connection,Runtime(),args.task_id,args.text,request_key=args.request_key))))
     finally:
         connection.close()

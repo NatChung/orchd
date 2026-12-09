@@ -61,19 +61,33 @@ class LegacyContinuationTest(AppBase):
             self.supervisor.resume_original()
 
     def test_callback_records_exact_native_turn_and_full_report(self):
-        from orchd import legacy_continuations as legacy,task_origins
+        from orchd import core,legacy_continuations as legacy,task_origins
+        import json
         self.idle()
         task=store.get_task(self.con,self.id)
         expected={k:task[k] for k in store.ANSWER_TARGET_FIELDS}
         with patch.dict(os.environ,{k:'' for k in ('ORCHD_TASK_ID','ORCHD_WORKTREE','ORCHD_ORCH_ID')}):
             legacy.authorize(self.con,self.id,expected=expected,authorization='operator',route={'thread':'1'})
+        store.register_orch(self.con,task['orch_thread'],'claude',socket='/tmp/fixture-owner.sock')
+        with patch.object(app_worker,'control',return_value=dict(status='queued',pending=1,delivered=0)):
+            core.followup(self.con,self.rt,self.id,'original request',expected=expected,idempotency_key='original-key')
+        mids=[r['id'] for r in store.pending_answers(self.con,self.id)]
+        self.con.execute('INSERT INTO worker_deliveries VALUES(?,?,?,?,?,?,?,?,?)',
+            ('delivery',self.id,self.gen,task['session_id'],'native-original-turn',json.dumps(mids),'delivered',None,0))
         store.update_task(self.con,self.id,active_turn='native-original-turn')
         with patch.dict(os.environ,{'ORCHD_WORKTREE':task['worktree']}):
-            legacy.worker_report(self.con,self.rt,self.id,'Full pending questions and draft status')
+            self.assertTrue(legacy.worker_report(self.con,self.rt,self.id,'Full pending questions and draft status',request_key='original-key'))
+            self.assertTrue(legacy.worker_report(self.con,self.rt,self.id,'Full pending questions and draft status',request_key='original-key'))
         proof=self.con.execute('SELECT * FROM legacy_worker_report_receipts').fetchone()
         report=self.con.execute('SELECT * FROM messages WHERE id=?',(proof['message_id'],)).fetchone()
         self.assertEqual(proof['session_id'],expected['session_id'])
         self.assertEqual(proof['turn_id'],'native-original-turn')
         self.assertEqual(proof['report_digest'],task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}))
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM messages WHERE kind='progress'").fetchone()[0],1)
+        store.update_task(self.con,self.id,active_turn='next-turn')
+        with patch.dict(os.environ,{'ORCHD_WORKTREE':task['worktree']}):
+            with self.assertRaisesRegex(ValueError,'request turn'):
+                legacy.worker_report(self.con,self.rt,self.id,'Late old-turn callback',request_key='original-key')
         with patch.dict(os.environ,{'ORCHD_WORKTREE':'/different/worker'}):
-            with self.assertRaises(PermissionError):legacy.worker_report(self.con,self.rt,self.id,'Other worker')
+            with self.assertRaises(PermissionError):
+                legacy.worker_report(self.con,self.rt,self.id,'Other worker',request_key='original-key')

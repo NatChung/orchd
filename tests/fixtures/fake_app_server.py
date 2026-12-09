@@ -91,7 +91,7 @@ def main():
                     log(event='thread/resume', thread=params['threadId'])
                     result = {'thread': {'id': params['threadId']}}
                 elif method == 'thread/turns/list':
-                    result = {'data':[], 'nextCursor':None}
+                    result = {'data':[{'id':'historical-turn','status':'completed','items':[]}], 'nextCursor':None}
                 elif method == 'thread/read':
                     result = {'thread': {'id': 'thr', 'status': {'type': 'idle'}, 'turns': []}}
                 elif method == 'turn/start':
