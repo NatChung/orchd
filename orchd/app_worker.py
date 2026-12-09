@@ -436,6 +436,8 @@ class Supervisor:
 
     def send(self, text, ids, images=()):
         task = self.task()
+        from .legacy_continuations import sandbox_policy
+        policy = sandbox_policy(self.con,task)
         delivery_id = uuid.uuid4().hex
         self.con.execute('INSERT INTO worker_deliveries VALUES(?,?,?,?,?,?,?,?,?)',
                          (delivery_id,self.task_id,self.generation,task['session_id'],None,json.dumps(ids),
@@ -445,7 +447,7 @@ class Supervisor:
                        'input': [{'type':'text','text':text,'text_elements':[]},
                                  *[{'type':'localImage','path':path} for path in images]],
                        'clientUserMessageId': delivery_id, 'model': task['model'],
-                       'approvalPolicy':'never', 'sandboxPolicy': {'type':'dangerFullAccess'}})
+                       'approvalPolicy':'never', 'sandboxPolicy': policy})
             self.receipt(delivery_id, result['turn']['id'], ids)
             return dict(status='delivered',delivered=len(ids),pending=store.pending_answer_count(self.con,self.task_id))
         except RPCError as exc:  # definitive server rejection: bytes did not start a turn

@@ -89,6 +89,19 @@ def report_turn(con, task, request_key):
     return acceptance['acceptance_id'],matches[0]['turn_id']
 
 
+def sandbox_policy(con, task):
+    """An admitted worker can write its worktree/state, never the shared owner home."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_continuation_grants'").fetchone():
+        return {'type':'dangerFullAccess'}
+    row=con.execute('SELECT grant_json FROM legacy_continuation_grants WHERE task_id=?',(task['id'],)).fetchone()
+    if not row:return {'type':'dangerFullAccess'}
+    grant=json.loads(row[0])
+    check(con,task['id'],expected={k:grant['worker'][k] for k in store.ANSWER_TARGET_FIELDS},route=grant['route'])
+    database=con.execute('PRAGMA database_list').fetchone()[2]
+    return dict(type='workspaceWrite',writableRoots=[str(Path(task['worktree']).resolve()),
+        str(Path(database).resolve().parent)],networkAccess=True,excludeTmpdirEnvVar=True,excludeSlashTmp=True)
+
+
 def worker_report(con, rt, task_id, text, *, request_key):
     """Bind a callback to its immutable request; notify only after releasing the lock."""
     from . import core

@@ -68,6 +68,10 @@ class LegacyContinuationTest(AppBase):
         expected={k:task[k] for k in store.ANSWER_TARGET_FIELDS}
         with patch.dict(os.environ,{k:'' for k in ('ORCHD_TASK_ID','ORCHD_WORKTREE','ORCHD_ORCH_ID')}):
             legacy.authorize(self.con,self.id,expected=expected,authorization='operator',route={'thread':'1'})
+        policy=legacy.sandbox_policy(self.con,store.get_task(self.con,self.id))
+        self.assertEqual(policy['type'],'workspaceWrite')
+        self.assertEqual(policy['writableRoots'],[str(__import__('pathlib').Path(task['worktree']).resolve()),str(self.db.parent.resolve())])
+        self.assertNotIn(str(self.root/'home'),policy['writableRoots'])
         store.register_orch(self.con,task['orch_thread'],'claude',socket='/tmp/fixture-owner.sock')
         with patch.object(app_worker,'control',return_value=dict(status='queued',pending=1,delivered=0)):
             core.followup(self.con,self.rt,self.id,'original request',expected=expected,idempotency_key='original-key')
