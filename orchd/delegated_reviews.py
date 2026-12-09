@@ -149,7 +149,7 @@ def _target(source_con, binding):
             or path.resolve().is_relative_to(Path(_path(source_con)).parent)
             or path.resolve().is_relative_to(Path(task['worktree']).resolve())):
         raise PermissionError('private reviewer authority outside worker writable roots required')
-    profile = json.loads(path.read_text())
+    profile = json.loads(path.read_text(encoding='utf-8'))
     if (profile.get('task_id') != task_id or profile.get('expected') != binding['expected']
             or profile.get('authorization_id') != binding['authorization_id']):
         raise PermissionError('private reviewer profile identity mismatch')
@@ -341,7 +341,7 @@ def main(argv=None):
             value = read(con, args.review_id, rt=Runtime())
         elif args.operation == 'approve':
             value = approve(con, args.review_id, version=args.version,
-                            body=args.body_file.read_text(), rt=Runtime())
+                            body=args.body_file.read_text(encoding='utf-8'), rt=Runtime())
         else:
             value = revoke(con, args.grant_id, reason=args.reason)
     print(_json(value))
