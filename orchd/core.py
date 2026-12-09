@@ -302,10 +302,12 @@ def dispatch(con, rt, *, orch_thread, repo, title, instructions, done_when, mode
         attachment_text, attachment_images = prepare_dispatch(con, attachment_refs, orch_thread, kind, backend)
     task_id = run_task_id or store.new_task_id()
     remote_branch = remote_repo = None
-    with store.immediate(con):
+    with store.task_delivery(con, [f'orch:{orch_thread}']), store.immediate(con):
         owner = store.get_orch(con, orch_thread)
         if owner is not None and store.orch_prune_reserved(owner):
             raise ValueError("dispatch owner Orch is being pruned or has been stopped and archived")
+        if continuation and owner is not None and owner['stopped_at'] is not None:
+            raise ValueError('retained author dispatch requires an active controller')
         if origin is not None:
             old = task_origins.replay(con,origin_request_id,dispatch_key,dispatch_digest)
             if old is not None:
@@ -1546,6 +1548,10 @@ def stop_orch(con, rt, orch_id):
         orch = store.get_orch(con, orch_id)
         if orch is None:
             raise ValueError(f"unknown orch {orch_id}")
+        from . import task_continuations
+        if any(store.get_task(con, lease['task_id'])['orch_thread'] == orch_id
+               for lease in task_continuations.list_pending(con)):
+            raise ValueError('retained continuation forbids controller stop; original owner unchanged')
         if orch["job_id"]:
             rt.stop_worker(orch["job_id"])
         store.stop_orch(con, orch_id)

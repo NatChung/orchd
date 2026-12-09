@@ -279,6 +279,30 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(self.rt.stopped, [])
         self.assertEqual(store.get_task(self.con, task['id'])['session_id'], task['session_id'])
 
+    def test_stop_rechecks_a_retained_dispatch_after_restart_preflight(self):
+        from orchd import orch_restart
+        from orchd.runtime import ORCH_MODELS
+        self.policy()
+        self.con.execute('UPDATE orchs SET model=?,job_id=?,socket=?,session_id=? WHERE id=?',
+                         (ORCH_MODELS['sonnet'], 'old-job', '/original', 'original-orch', 'example-orch'))
+        stop = core.stop_orch
+        def intervening_dispatch(con, rt, owner):
+            self.dispatch(origin_request_id=self.request, dispatch_key='arrived-before-stop')
+            return stop(con, rt, owner)
+        with patch.object(core, 'stop_orch', side_effect=intervening_dispatch):
+            result = orch_restart.restart(self.con, self.rt, old_id='example-orch')
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['step'], 'stop')
+        self.assertEqual(self.rt.stopped, [])
+        self.assertIsNone(store.get_orch(self.con, 'example-orch')['stopped_at'])
+
+    def test_retained_dispatch_cannot_launch_after_owner_stop_commits(self):
+        self.policy()
+        store.stop_orch(self.con, 'example-orch')
+        with self.assertRaisesRegex(ValueError, 'active controller'):
+            self.dispatch(origin_request_id=self.request, dispatch_key='late-author')
+        self.assertEqual(self.con.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 0)
+
     def test_dismissed_origin_keeps_retained_worker_until_explicit_task_abandon(self):
         from orchd import task_continuations as leases
         self.policy()
