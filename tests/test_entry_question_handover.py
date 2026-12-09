@@ -114,6 +114,12 @@ class HandoverTest(unittest.TestCase):
                              done_when="d", model="sonnet", model_reason="r", task_type="outward")["id"]
         return ghost, task, q
 
+    def test_tasks_only_keeps_unrelated_entry_question(self):
+        ghost, task, question = self.stuck_on_ghost()
+        core.adopt(self.con, self.rt, self.old, [task], force=True, tasks_only=True)
+        self.assertEqual(self.row(question)["orch_id"], ghost)
+        self.assertEqual(self.state(question), "current")
+
     def test_adopt_failure_moving_questions_rolls_back_task_and_surfaces_error(self):
         ghost, task, q = self.stuck_on_ghost()
         boom = sqlite3.OperationalError("database is locked")

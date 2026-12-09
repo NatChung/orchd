@@ -134,6 +134,23 @@ def plan(repo, commit, root, projects):
                                 or receipt.get('name') != manifest['name'] or receipt.get('source_repo') != str(repo)
                                 or not isinstance(receipt.get('targets'), dict)):
         raise ValueError('Instance receipt identity or structure mismatch')
+    saved_profile = receipt.get('profile', {}) if receipt else {}
+    if not isinstance(saved_profile, dict):
+        raise ValueError('Invalid instance config binding profile')
+    saved_file = saved_profile.get('ORCHD_CONFIG_FILE')
+    caller_file = os.environ.get('ORCHD_CONFIG_FILE') if os.environ.get('ORCHD_ROOT') == str(root) else None
+    if saved_file and caller_file and saved_file != caller_file:
+        raise ValueError('Instance config binding differs from receipt; review before changing it')
+    selected_file = saved_file or caller_file
+    if selected_file is not None:
+        if not isinstance(selected_file, str):
+            raise ValueError('Invalid instance config binding')
+        config_file = Path(selected_file)
+        if not config_file.is_absolute() or config_file.parent != root / 'config':
+            raise ValueError('Instance config binding must stay inside this instance config directory')
+        if regular(config_file) is None:
+            raise ValueError('Instance config binding file is missing')
+        env['ORCHD_CONFIG_FILE'] = str(config_file)
     planned = bootstrap.planned_files(Path.home(), env, orchd_bin=env['ORCHD_EXECUTABLE'])
     overlay = START + documents['agents_file'].rstrip(b'\n') + b'\n' + END
     desired, target_hashes = {}, {}

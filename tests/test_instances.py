@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,47 @@ from orchd import bootstrap, cli, instances, paths, store, workflows
 
 
 class InstanceTests(unittest.TestCase):
+    def test_explicit_config_binding_survives_apply_and_clean_caller(self):
+        file = self.root / 'config/orchd.toml'
+        file.parent.mkdir(parents=True)
+        raw = b'[continuation]\nowner="fixture-owner"\n'
+        file.write_bytes(raw)
+        with patch.dict(os.environ, {'ORCHD_ROOT': str(self.root), 'ORCHD_CONFIG_FILE': str(file)}):
+            self.apply()
+        receipt, _ = instances.read_receipt(self.root)
+        self.assertEqual(receipt['profile'].get('ORCHD_CONFIG_FILE'), str(file))
+        for role, server in [('home', 'orchd'), ('interface', 'orchd_entry')]:
+            settings = tomllib.loads((self.root / role / '.codex/config.toml').read_text())
+            self.assertEqual(settings['mcp_servers'][server]['env'].get('ORCHD_CONFIG_FILE'), str(file))
+        before = self.snapshot()
+        with patch.dict(os.environ, {'ORCHD_ROOT': str(self.folder / 'unrelated'),
+                                     'ORCHD_CONFIG_FILE': str(self.folder / 'unrelated.toml')}):
+            self.assertEqual(self.apply()['changed_files'], [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(file.read_bytes(), raw)
+
+    def test_explicit_config_outside_instance_is_rejected_without_writes(self):
+        file = self.folder / 'outside.toml'
+        file.write_text('[continuation]\nowner="outside"\n')
+        with patch.dict(os.environ, {'ORCHD_ROOT': str(self.root), 'ORCHD_CONFIG_FILE': str(file)}):
+            with self.assertRaisesRegex(ValueError, 'config binding'):
+                self.apply()
+        self.assertFalse(self.root.exists())
+
+    def test_explicit_config_change_requires_separate_review(self):
+        file = self.root / 'config/orchd.toml'
+        file.parent.mkdir(parents=True)
+        file.write_text('[continuation]\nowner="original"\n')
+        with patch.dict(os.environ, {'ORCHD_ROOT': str(self.root), 'ORCHD_CONFIG_FILE': str(file)}):
+            self.apply()
+        other = file.with_name('other.toml')
+        other.write_text('[continuation]\nowner="other"\n')
+        before = self.snapshot()
+        with patch.dict(os.environ, {'ORCHD_ROOT': str(self.root), 'ORCHD_CONFIG_FILE': str(other)}):
+            with self.assertRaisesRegex(ValueError, 'config binding'):
+                self.apply()
+        self.assertEqual(self.snapshot(), before)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

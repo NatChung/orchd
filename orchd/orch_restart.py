@@ -103,6 +103,10 @@ def restart(con, rt, old_id=None, model=None, dry_run=False):
         tasks = [t["id"] for t in store.open_tasks(con) if t["orch_thread"] == old_id]
         receipts = intake.received_of(con, [old_id])
         result.update(model=model, open_tasks=tasks, intake_receipts=receipts, rebind_desktop=rebind)
+        from . import task_continuations
+        if any(lease['task_id'] in tasks for lease in task_continuations.list_pending(con)):
+            result['step'] = 'continuation-preflight'
+            raise ValueError('retained continuation forbids controller replacement; old Orch was not stopped')
         if dry_run:
             result.update(status="dry-run", step="plan", plan=[
                 f"orchd orch stop {old_id}",

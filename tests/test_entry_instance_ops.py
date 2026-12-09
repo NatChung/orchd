@@ -29,6 +29,8 @@ class EntryInstanceOpsTest(unittest.TestCase):
                    ORCHD_EXECUTABLE="orchd-test")
         patched = patch.dict(os.environ, env)
         patched.start()
+        # The suite-wide config belongs to a different temporary profile.
+        os.environ.pop("ORCHD_CONFIG_FILE", None)
         self.addCleanup(patched.stop)
         self.receipt = dict(source_repo=str(self.source), source_commit="a" * 40, profile=env)
         self.real_reader = instances.read_receipt
