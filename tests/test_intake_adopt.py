@@ -52,6 +52,30 @@ class Base(unittest.TestCase):
 
 
 class AdoptMovesReceipts(Base):
+    def test_tasks_only_adoption_preserves_unselected_tasks_and_received_intake(self):
+        selected, shared = self.task(), self.task()
+        receipt = self.receipt('old', v2=True)
+        before = dict(store.get_task(self.con, selected))
+        result = core.adopt(self.con, self.rt, 'new', [selected], tasks_only=True)
+        self.assertEqual(result['adopted'], [selected])
+        self.assertEqual(result['intake_receipts'], [])
+        self.assertTrue(result['tasks_only'])
+        self.assertEqual(self.owner(receipt), 'old')
+        self.assertEqual(self.notes(receipt), [('old', 'pending')])
+        self.assertEqual(store.get_task(self.con, shared)['orch_thread'], 'old')
+        moved = dict(store.get_task(self.con, selected))
+        self.assertEqual(moved['orch_thread'], 'new')
+        for field in ('session_id', 'worktree', 'branch', 'model', 'job_id'):
+            self.assertEqual(moved[field], before[field])
+        self.assertNotIn('adopt-bind', self.log_kinds())
+
+    def test_tasks_only_requires_explicit_task_ids(self):
+        self.task()
+        receipt = self.receipt('old')
+        with self.assertRaisesRegex(ValueError, 'explicit task ids'):
+            core.adopt(self.con, self.rt, 'new', from_orch='old', tasks_only=True)
+        self.assertEqual(self.owner(receipt), 'old')
+
     def test_adopt_moves_received_receipts_and_their_notifications(self):
         received, acked, excluded, other = (self.receipt("old", v2=True), self.receipt("old"), self.receipt("old"),
                                             self.receipt("new"))

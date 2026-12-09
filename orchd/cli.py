@@ -566,6 +566,7 @@ def build_parser():
     adopt.add_argument("task_ids", nargs="*")
     adopt.add_argument("--from", dest="from_orch", help="move all open tasks of this Orch (or limit TASK_IDs to it)")
     adopt.add_argument("--force", action="store_true", help="also move from an alive or unknown owner, and tell it")
+    adopt.add_argument("--tasks-only", action="store_true", help="move only explicit task ids; leave received intake receipts with their current owners")
     sub.add_parser("close").add_argument("task_id")
     sub.add_parser("stuck-close", help="read-only: tasks stuck at 'close pending' with the last error and next step")
     cfg = sub.add_parser("config", help="personal settings in ~/.config/orchd/config.toml (worker-model, orch-model, projects-dir)")
@@ -1463,7 +1464,8 @@ def main(argv=None):
         print(json.dumps(core.list_open(con, rt), ensure_ascii=False, indent=1))
     elif args.cmd == "adopt":
         try:
-            print(json.dumps(core.adopt(con, rt, args.new_orch, args.task_ids, args.from_orch, args.force),
+            print(json.dumps(core.adopt(con, rt, args.new_orch, args.task_ids, args.from_orch, args.force,
+                                        tasks_only=args.tasks_only),
                              ensure_ascii=False, indent=1))
         except (ValueError, KeyError) as error:
             print(f"adopt refused: {error}", file=sys.stderr)

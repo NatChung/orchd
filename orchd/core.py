@@ -1811,12 +1811,14 @@ def _sweep_entry_questions(con, new_orch):
         entry.sweep_questions(con, bound, "orchd", f"adopt by {new_orch}")
 
 
-def adopt(con, rt, new_orch, task_ids=(), from_orch=None, force=False):
+def adopt(con, rt, new_orch, task_ids=(), from_orch=None, force=False, tasks_only=False):
     """Operator-run (CLI) transfer of open tasks to another Orch. Never automatic.
 
     Received intake receipts (#62) move with the tasks, in the same transaction: those owned by each old Orch
     the move names (every owner of the listed tasks, or --from). acked and excluded receipts keep their owner.
     With --from, an old Orch that has no open task but still has received receipts is adopted too.
+    With tasks_only, explicit task ids are required and received intake receipts and their notifications
+    stay with their current owners. Use this when splitting one old owner's tasks across new owners.
 
     An old owner that is alive or unknown is refused unless force; only a confirmed-dead one moves freely.
     Unknown is not live proof. The move commits first, then both Orchs are woken best-effort: a failed wake
@@ -1825,6 +1827,8 @@ def adopt(con, rt, new_orch, task_ids=(), from_orch=None, force=False):
     further moves of those tasks; superseded acquisitions are omitted from the target's wake.
     """
     task_ids = list(dict.fromkeys(task_ids))
+    if tasks_only and not task_ids:
+        raise ValueError("tasks-only adoption requires explicit task ids")
     if not task_ids and not from_orch:
         raise ValueError("name the task ids to adopt, or --from OLD_ORCH for all of its open tasks")
     target = store.get_orch(con, new_orch)
@@ -1875,15 +1879,17 @@ def adopt(con, rt, new_orch, task_ids=(), from_orch=None, force=False):
     moved_receipts = []
 
     def in_transaction(c):
-        _sweep_entry_questions(c, new_orch)
-        moved_receipts[:] = intake.adopt_receipts(c, [o for o in olds if o != new_orch], new_orch)
+        if not tasks_only:
+            _sweep_entry_questions(c, new_orch)
+            moved_receipts[:] = intake.adopt_receipts(c, [o for o in olds if o != new_orch], new_orch)
 
     moves = store.AdoptionMoves(target, old_rows, in_transaction)
     for t in tasks:
         health = olds[t["orch_thread"]]
         body = f"adopted from {t['orch_thread']} ({health['state']}): {_adopt_summary(con, t)}"
         evidence = json.dumps(dict(from_orch=t["orch_thread"], to_orch=new_orch, forced=bool(force),
-                                   recipient_orch=new_orch, old_owner_health=health), ensure_ascii=False)
+                                   recipient_orch=new_orch, old_owner_health=health,
+                                   **({'tasks_only': True} if tasks_only else {})), ensure_ascii=False)
         moves.append((t["id"], t["orch_thread"], body, evidence))
     message_ids = store.move_task_orch(con, moves, new_orch)
     old_notices = {}
@@ -1949,6 +1955,7 @@ def adopt(con, rt, new_orch, task_ids=(), from_orch=None, force=False):
             error_recording_failures[new_orch] = f"{type(recording_error).__name__}: {recording_error}"[:500]
     return dict(committed=True, adopted=[t["id"] for t in tasks], intake_receipts=list(moved_receipts),
                 to_orch=new_orch, forced=bool(force),
+                **({'tasks_only': True} if tasks_only else {}),
                 superseded=superseded, notification_errors=notification_errors,
                 new_owner_error=new_owner_error, error_recording_failures=error_recording_failures,
                 from_orch={o: h["state"] for o, h in olds.items()},
