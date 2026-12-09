@@ -136,6 +136,11 @@ def worker_report(con, rt, task_id, text, *, request_key):
                     (mid,task_id,task['session_id'],task['generation'],turn_id,
                      task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}),
                      request_key,acceptance_id))
+    from . import delegated_reviews
+    if delegated_reviews.active(con, task_id):
+        # The destination reviewer consumes the complete native report after
+        # provider completion. Never fall back to the historical owner.
+        return True
     # Ordinary _wake may revive a retired owner. Legacy admission grants no
     # authority to replace that controller or disturb its other held tasks.
     try:
