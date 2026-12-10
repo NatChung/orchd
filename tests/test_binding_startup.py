@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -138,4 +139,42 @@ class BindingStartupTest(unittest.TestCase):
         self.assertIn('job_retired', err)
         self.assertIn('cleanup', err)
         self.assertIn(rt.starts[0], err)
+        self.assertIn('process may still be running', err)
+        self.assertIsNotNone(store.get_orch(self.con, rt.starts[0])['stopped_at'])
         self.assertIsNone(self.con.execute("SELECT * FROM entries WHERE id='desktop'").fetchone())
+
+    def test_cleanup_cannot_stop_an_orch_bound_during_the_stop(self):
+        rt = StartupRuntime([RETIRED])
+        stopped = rt.stop_worker
+        attempts = []
+        def bind_before_external_stop(job):
+            rt.snapshots = [None]
+            path = self.con.execute('PRAGMA database_list').fetchone()['file']
+            with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as other:
+                other.row_factory = sqlite3.Row
+                # Inventory may have been sampled before cleanup reserved the controller.
+                with patch.object(entry, 'reachability', return_value={'state': 'unknown', 'reason': 'runtime_unavailable'}):
+                    try:
+                        entry.bind(other, rt, rt.starts[0])
+                    except ValueError:
+                        attempts.append('refused')
+                    else:
+                        attempts.append('bound')
+            stopped(job)
+        with patch.object(rt, 'stop_worker', side_effect=bind_before_external_stop):
+            code, _, err = self.run_cli(rt)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(attempts, ['refused'])
+        self.assertIsNone(self.con.execute("SELECT * FROM entries WHERE id='desktop'").fetchone())
+
+    def test_cleanup_leaves_an_already_bound_new_orch_running(self):
+        rt = StartupRuntime([None])
+        def bind_then_fail(con, runtime, oid):
+            entry.bind(con, runtime, oid)
+            raise ValueError('startup readiness failed')
+        with patch.object(orch_restart, 'wait_alive', side_effect=bind_then_fail):
+            code, _, err = self.run_cli(rt)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(entry.get_entry(self.con, 'desktop')['orch_id'], rt.starts[0])
+        self.assertIsNone(store.get_orch(self.con, rt.starts[0])['stopped_at'])
+        self.assertEqual(rt.stopped, [])

@@ -1398,13 +1398,13 @@ def main(argv=None):
                     try:
                         wait_alive(con, rt, orch["id"])
                     except Exception as error:
-                        if not con.execute("SELECT 1 FROM entries WHERE orch_id=?", (orch["id"],)).fetchone():
-                            try:
-                                core.stop_orch(con, rt, orch["id"])
-                            except Exception as cleanup_error:
-                                raise RuntimeError(
-                                    f"{error}; new Orch {orch['id']} cleanup failed "
-                                    f"({type(cleanup_error).__name__}); inspect it before retrying binding") from error
+                        try:
+                            core.stop_orch(con, rt, orch["id"], only_if_unbound=True)
+                        except Exception as cleanup_error:
+                            raise RuntimeError(
+                                f"{error}; new Orch {orch['id']} cleanup failed "
+                                f"({type(cleanup_error).__name__}); its process may still be running; "
+                                "inspect it before retrying binding") from error
                         raise
                     return orch
                 result = entry.binding(con, rt, start, args.new, args.entry)
