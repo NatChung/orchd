@@ -256,6 +256,14 @@ class EntryTest(unittest.TestCase):
         self.assertEqual(self.relay()["status"], "delivered")  # not blocked behind it, nor resent
         self.assertEqual([m["body"] for m in entry.inbox(self.con, self.orch)["messages"]], ["next"])
 
+    def test_lost_codex_turn_ack_is_never_retried(self):
+        from orchd.codex_orch import TurnReceiptUnknown
+        self.rt.nat_says("desk-1", "once")
+        with patch.object(self.rt, "send_uds", side_effect=TurnReceiptUnknown()) as send:
+            self.assertEqual(self.relay()["status"], "uncertain")
+            entry.status(self.con, self.rt, "desktop", "desk-1")
+            self.assertEqual(send.call_count, 1)
+
     def test_receipt_failure_is_uncertain_and_not_resent(self):
         self.rt.nat_says("desk-1", "once")
         real = self.con.execute

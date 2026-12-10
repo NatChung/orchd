@@ -3,14 +3,17 @@
 Registration captures the server's process identity, never a turn's exec PID.
 Desktop and exec have no equivalent probe and remain unknown.
 """
+import contextlib
 import json
 import math
 import os
+import queue
+import time
 import stat
 from pathlib import Path
 
 from . import app_worker, store
-from .app_transport import RPC
+from .app_transport import RPC, RPCError
 
 
 def capabilities(orch):
@@ -23,6 +26,12 @@ def capabilities(orch):
 def private_socket(endpoint):
     path = Path(endpoint)
     parent = path.parent
+    if os.name == "nt":
+        from .platform_process import validate_private
+        validate_private(parent)
+        if not path.is_absolute() or path.is_symlink() or path.lstat().st_reparse_tag != 0x80000023:
+            raise ValueError("invalid private socket")
+        return
     directory, sock = parent.lstat(), path.lstat()
     if (not path.is_absolute() or parent.is_symlink() or not stat.S_ISDIR(directory.st_mode)
             or directory.st_uid != os.getuid() or stat.S_IMODE(directory.st_mode) != 0o700
@@ -74,6 +83,8 @@ def probe(orch):
         return dict(state='unknown', reason='codex_probe_invalid')
     if state == 'active':
         return dict(state='alive', reason='codex_thread_active')
+    if state == "notLoaded" and managed(orch):
+        return dict(state="idle", reason="codex_thread_retained")
     if state == 'idle':
         return dict(state='idle', reason='codex_thread_idle')
     return dict(state='unknown', reason='codex_thread_status_unsupported')
@@ -98,3 +109,146 @@ def register(con, orch_id, pid, endpoint):
             raise ValueError('Orch changed during probe registration')
         con.execute('UPDATE orchs SET codex_probe=? WHERE id=?', (spec, orch_id))
     return health
+
+
+def thread_settings(home, model):
+    policy = ("GPT-only model routing: dispatch uses the configured GPT worker default "
+              "unless the operator requests another GPT model. Review uses a new GPT worker. "
+              "Honor the requested GPT model for investigations, including Sol. "
+              "entry_inbox message IDs and interface_pending request IDs are separate. "
+              "Use origin_request_id only for an authenticated interface_pending request.")
+    rules = (home / "AGENTS.md").read_text(encoding="utf-8")
+    rules = "\n".join(line for line in rules.splitlines() if not line.startswith(
+        ("- `dispatch` 必填 `model_reason`", "- 自動選模：")))
+    return {"cwd": str(home), "model": model, "approvalPolicy": "never",
+            "developerInstructions": rules + "\n" + policy}
+
+
+class TurnReceiptUnknown(RuntimeError):
+    """Submitting the wake may have succeeded; retry could duplicate it."""
+
+
+def verify_first_turn(rpc, thread, model, timeout=60):
+    turn_id = rpc.call("turn/start", {"threadId": thread, "input": [{"type": "text",
+                       "text": "You are the Orch. Wait for an orchd notification before acting."}]})["turn"]["id"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            event = rpc.events.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        params = event.get("params", {})
+        turn = params.get("turn", {})
+        if (event.get("method") == "turn/completed" and params.get("threadId") == thread
+                and turn.get("id") == turn_id):
+            if turn.get("status") != "completed":
+                raise ValueError(f"Codex Orch {model}: {turn.get('error') or turn.get('status')}")
+            return
+    raise TimeoutError(f"Codex Orch {model}: first turn did not complete")
+
+
+def start(con, rt, home, model, *, previous=None):
+    """Start a private app-server using the trusted Orch project permissions."""
+    from .entry_ops import _spawn
+    import tempfile
+    import uuid
+    from .platform_process import make_private
+
+    from .entry import codex_trusted
+    import tomllib
+    settings = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+    if not codex_trusted(home) or settings.get("default_permissions") != "orch":
+        raise ValueError(f"Initialize and trust the Codex Orch home before starting {model}")
+    owner = previous["id"] if previous else "o" + uuid.uuid4().hex[:7]
+    directory = Path(tempfile.mkdtemp(prefix="oc-", dir=None if os.name == "nt" else "/tmp"))
+    make_private(directory)
+    endpoint = directory / "app.sock"
+    command = [rt.codex, "-c", "mcp_servers.orchd.env.ORCHD_ORCH_ID=" + json.dumps(owner),
+               "app-server", "--listen", "unix://" + str(endpoint)]
+    from .mcp_server import dispatch_descriptors
+    for descriptor in dispatch_descriptors():
+        original = descriptor["name"].rsplit("_s", 1)[0]
+        approvals = settings["mcp_servers"]["orchd"].get("tools", {})
+        if approvals.get(original, {}).get("approval_mode") == "approve":
+            command[1:1] = ["-c", f'mcp_servers.orchd.tools.{descriptor["name"]}.approval_mode="approve"']
+    if os.name == "nt":
+        command[1:1] = ["-c", "project_doc_max_bytes=0"]
+    with (directory / "server.log").open("ab") as log:
+        server = _spawn(command, log, cwd=home)
+    try:
+        deadline = time.monotonic() + 20
+        while not endpoint.exists() and time.monotonic() < deadline and server.poll() is None:
+            time.sleep(.1)
+        private_socket(endpoint)
+        rpc = RPC(str(endpoint))
+        try:
+            params = thread_settings(home, model)
+            if previous:
+                params["threadId"] = previous["session_id"]
+            thread = rpc.call("thread/resume" if previous else "thread/start", params)["thread"]["id"]
+            if previous and thread != previous["session_id"]:
+                raise ValueError("Orch thread identity changed")
+            if not previous:
+                verify_first_turn(rpc, thread, model)
+        finally:
+            rpc.close()
+        spec = dict(backend="app-server", server_identity=app_worker.identity(server.pid),
+                    endpoint=str(endpoint), thread_id=thread, managed_by="orchd")
+        with store.immediate(con):
+            if previous and dict(store.get_orch(con, owner)) != dict(previous):
+                raise ValueError("Orch changed while resuming")
+            if not previous and store.get_orch(con, owner) is not None:
+                raise ValueError("Orch ID collision")
+            store.register_orch(con, owner, "codex", model=model, session_id=thread)
+            con.execute("UPDATE orchs SET codex_probe=? WHERE id=?", (json.dumps(spec), owner))
+        return store.get_orch(con, owner)
+    except Exception as error:
+        server.kill()
+        server.wait(timeout=10)
+        raise RuntimeError(f"Codex Orch {model} startup failed: {error}; log: {directory / 'server.log'}") from error
+
+
+def managed(orch):
+    return bool(orch and orch["kind"] == "codex" and dict(orch).get("codex_probe")
+                and json.loads(orch["codex_probe"]).get("managed_by") == "orchd")
+
+
+def resume_if_dead(con, rt, orch_id):
+    from . import paths
+    with store.task_delivery(con, ["orch:" + orch_id]):
+        orch = store.get_orch(con, orch_id)
+        if managed(orch) and orch["stopped_at"] is None and probe(orch)["reason"] == "codex_process_gone":
+            return start(con, rt, paths.orch_home(), orch["model"], previous=orch)
+        return orch
+
+
+def send(orch, text):
+    if not managed(orch) or orch["stopped_at"] is not None:
+        raise ValueError("Codex Orch is stopped or unmanaged")
+    spec = json.loads(orch["codex_probe"])
+    if app_worker.process(spec["server_identity"]) is None:
+        raise ValueError("Codex Orch process is offline")
+    private_socket(spec["endpoint"])
+    rpc = RPC(spec["endpoint"])
+    try:
+        status = rpc.call("thread/read", {"threadId": orch["session_id"]})["thread"]["status"]
+        if status["type"] == "notLoaded":
+            from . import paths
+            rpc.call("thread/resume", {"threadId": orch["session_id"],
+                                      **thread_settings(paths.orch_home(), orch["model"])})
+        try:
+            rpc.call("turn/start", {"threadId": orch["session_id"],
+                                   "input": [{"type": "text", "text": text}]})
+        except RPCError:
+            raise  # definitive server rejection
+        except Exception as error:
+            raise TurnReceiptUnknown("Codex Orch turn receipt unavailable") from error
+    finally:
+        # Disconnecting after the call cannot change its delivery outcome.
+        with contextlib.suppress(Exception):
+            rpc.close()
+
+
+def stop(orch):
+    if managed(orch):
+        app_worker.stop_identity(json.loads(orch["codex_probe"])["server_identity"])

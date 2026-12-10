@@ -62,6 +62,10 @@ def _build(data, file):
                              "(codex ids start with gpt-)")
     if not any(e["tier"] == 1 for e in out.values()):
         raise ValueError(f"{file}: at least one model must be tier 1")
+    if data.get("profile", {}).get("provider") == "gpt-only":
+        out = {a: e for a, e in out.items() if e["vendor"] == e["quota"] == "codex"}
+        if not any(e["tier"] == 1 for e in out.values()):
+            raise ValueError(f"{file}: GPT-only profile requires a tier 1 Codex model")
     return out
 
 
@@ -147,6 +151,9 @@ def pair(model, env=None):
     alias = alias_for(model, env)
     vendor = vendor_of(model, env)
     tier = cat[alias]["tier"] if alias else 1
+    from . import config
+    if config.gpt_only(env):
+        return alias or default_alias("codex", env)
     others = [(abs(e["tier"] - tier), e["tier"], i, a) for i, (a, e) in enumerate(cat.items()) if e["vendor"] != vendor]
     return min(others)[3] if others else None
 

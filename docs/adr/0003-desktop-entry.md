@@ -30,6 +30,6 @@ read-only 設定限制，這一層在 CLI 驗到有 10 個非入口工具，Nati
 ## 每個聊天各自綁定 Orch
 
 固定入口仍由 Operator 管理。新的入口資料夾可用 `orchd init --entry-per-thread` 啟用另一種綁定。
-首次來自已驗證 Desktop 聊天的工具呼叫會啟動並綁定一個 Claude Orch。後續同一聊天依完整 UUID 接回原組，
+首次來自已驗證 Desktop 聊天的工具呼叫會啟動並綁定一個 Orch。預設使用 Claude；明確選用 GPT-only 的實例會建立 Codex app-server Orch，確認所選模型完成首次回合後才綁定。後續同一聊天依完整 UUID 接回原組，
 另開聊天則建立獨立的一組。問答與原文傳送沿用上述規則。CLI 的 `orchd binding --entry chat-<UUID> --status`
 可讀取此類綁定，綁定由 Desktop 模式管理。

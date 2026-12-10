@@ -74,9 +74,9 @@ def _busy():
     return False
 
 
-def _spawn(argv, log):
+def _spawn(argv, log, *, cwd=None):
     """Start a windowless process that survives the MCP server; leave the host's job object if allowed."""
-    options = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+    options = dict(cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True)
     if os.name != "nt":
         return subprocess.Popen(argv, start_new_session=True, **options)
     flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
