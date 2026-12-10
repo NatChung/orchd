@@ -3,14 +3,17 @@
 Registration captures the server's process identity, never a turn's exec PID.
 Desktop and exec have no equivalent probe and remain unknown.
 """
+import contextlib
 import json
 import math
 import os
+import queue
+import time
 import stat
 from pathlib import Path
 
 from . import app_worker, store
-from .app_transport import RPC
+from .app_transport import RPC, RPCError
 
 
 def capabilities(orch):
@@ -121,11 +124,33 @@ def thread_settings(home, model):
             "developerInstructions": rules + "\n" + policy}
 
 
+class TurnReceiptUnknown(RuntimeError):
+    """Submitting the wake may have succeeded; retry could duplicate it."""
+
+
+def verify_first_turn(rpc, thread, model, timeout=60):
+    turn_id = rpc.call("turn/start", {"threadId": thread, "input": [{"type": "text",
+                       "text": "You are the Orch. Wait for an orchd notification before acting."}]})["turn"]["id"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            event = rpc.events.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        params = event.get("params", {})
+        turn = params.get("turn", {})
+        if (event.get("method") == "turn/completed" and params.get("threadId") == thread
+                and turn.get("id") == turn_id):
+            if turn.get("status") != "completed":
+                raise ValueError(f"Codex Orch {model}: {turn.get('error') or turn.get('status')}")
+            return
+    raise TimeoutError(f"Codex Orch {model}: first turn did not complete")
+
+
 def start(con, rt, home, model, *, previous=None):
     """Start a private app-server using the trusted Orch project permissions."""
     from .entry_ops import _spawn
     import tempfile
-    import time
     import uuid
     from .platform_process import make_private
 
@@ -164,8 +189,7 @@ def start(con, rt, home, model, *, previous=None):
             if previous and thread != previous["session_id"]:
                 raise ValueError("Orch thread identity changed")
             if not previous:
-                rpc.call("turn/start", {"threadId": thread, "input": [{"type": "text",
-                         "text": "You are the Orch. Wait for an orchd notification before acting."}]})
+                verify_first_turn(rpc, thread, model)
         finally:
             rpc.close()
         spec = dict(backend="app-server", server_identity=app_worker.identity(server.pid),
@@ -212,10 +236,17 @@ def send(orch, text):
             from . import paths
             rpc.call("thread/resume", {"threadId": orch["session_id"],
                                       **thread_settings(paths.orch_home(), orch["model"])})
-        rpc.call("turn/start", {"threadId": orch["session_id"],
-                               "input": [{"type": "text", "text": text}]})
+        try:
+            rpc.call("turn/start", {"threadId": orch["session_id"],
+                                   "input": [{"type": "text", "text": text}]})
+        except RPCError:
+            raise  # definitive server rejection
+        except Exception as error:
+            raise TurnReceiptUnknown("Codex Orch turn receipt unavailable") from error
     finally:
-        rpc.close()
+        # Disconnecting after the call cannot change its delivery outcome.
+        with contextlib.suppress(Exception):
+            rpc.close()
 
 
 def stop(orch):

@@ -516,6 +516,11 @@ def _send(con, rows, recipient, transport):
             continue
         try:
             transport(row)
+        except codex_orch.TurnReceiptUnknown:
+            # Keep the durable 'sending' receipt, surfaced as uncertain and excluded from retries.
+            observed = con.execute("SELECT read_at FROM entry_messages WHERE id=?", (row["id"],)).fetchone()
+            result[row["id"]] = "delivered" if observed["read_at"] is not None else "uncertain"
+            break
         except Exception as error:
             try:
                 if isinstance(error, subprocess.CalledProcessError):
