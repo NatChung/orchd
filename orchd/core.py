@@ -1405,11 +1405,18 @@ def start_orch(con, rt, model_key=DEFAULT_ORCH_MODEL):
                                session_id=session, job_id=job)
 
 
-def stop_orch(con, rt, orch_id):
+def stop_orch(con, rt, orch_id, *, only_if_unbound=False):
+    """Optionally reserve an unbound controller before stopping its process."""
     with store.task_delivery(con, [f"orch:{orch_id}"]):  # a revive (#72) cannot swap the job mid-stop
-        orch = store.get_orch(con, orch_id)
-        if orch is None:
-            raise ValueError(f"unknown orch {orch_id}")
+        with (store.immediate(con) if only_if_unbound else contextlib.nullcontext()):
+            orch = store.get_orch(con, orch_id)
+            if orch is None:
+                raise ValueError(f"unknown orch {orch_id}")
+            if only_if_unbound and con.execute("SELECT 1 FROM entries WHERE orch_id=?", (orch_id,)).fetchone():
+                return
+            if only_if_unbound:
+                # entry.bind rechecks this fence under the same SQLite write lock.
+                store.stop_orch(con, orch_id)
         if orch["job_id"]:
             rt.stop_worker(orch["job_id"])
         store.stop_orch(con, orch_id)
