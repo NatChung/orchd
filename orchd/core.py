@@ -1543,15 +1543,22 @@ def start_orch(con, rt, model_key=None):
                                session_id=session, job_id=job)
 
 
-def stop_orch(con, rt, orch_id):
+def stop_orch(con, rt, orch_id, *, only_if_unbound=False):
+    """Optionally reserve an unbound controller before stopping its process."""
     with store.task_delivery(con, [f"orch:{orch_id}"]):  # a revive (#72) cannot swap the job mid-stop
-        orch = store.get_orch(con, orch_id)
-        if orch is None:
-            raise ValueError(f"unknown orch {orch_id}")
-        from . import task_continuations
-        if any(store.get_task(con, lease['task_id'])['orch_thread'] == orch_id
-               for lease in task_continuations.list_pending(con)):
-            raise ValueError('retained continuation forbids controller stop; original owner unchanged')
+        with (store.immediate(con) if only_if_unbound else contextlib.nullcontext()):
+            orch = store.get_orch(con, orch_id)
+            if orch is None:
+                raise ValueError(f"unknown orch {orch_id}")
+            if only_if_unbound and con.execute("SELECT 1 FROM entries WHERE orch_id=?", (orch_id,)).fetchone():
+                return
+            from . import task_continuations
+            if any(store.get_task(con, lease['task_id'])['orch_thread'] == orch_id
+                   for lease in task_continuations.list_pending(con)):
+                raise ValueError('retained continuation forbids controller stop; original owner unchanged')
+            if only_if_unbound:
+                # entry.bind rechecks this fence under the same SQLite write lock.
+                store.stop_orch(con, orch_id)
         if orch["job_id"]:
             rt.stop_worker(orch["job_id"])
         store.stop_orch(con, orch_id)

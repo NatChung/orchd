@@ -1392,7 +1392,22 @@ def main(argv=None):
             elif args.to:
                 result = entry.bind(con, rt, args.to, args.entry, force=True)
             else:
-                result = entry.binding(con, rt, lambda: core.start_orch(con, rt), args.new, args.entry)
+                def start():
+                    from .orch_restart import wait_alive
+                    orch = core.start_orch(con, rt)
+                    try:
+                        wait_alive(con, rt, orch["id"])
+                    except Exception as error:
+                        try:
+                            core.stop_orch(con, rt, orch["id"], only_if_unbound=True)
+                        except Exception as cleanup_error:
+                            raise RuntimeError(
+                                f"{error}; new Orch {orch['id']} cleanup failed "
+                                f"({type(cleanup_error).__name__}); its process may still be running; "
+                                "inspect it before retrying binding") from error
+                        raise
+                    return orch
+                result = entry.binding(con, rt, start, args.new, args.entry)
         except (ValueError, RuntimeError, OSError) as error:
             print(f"binding: {error}", file=sys.stderr)
             return 1
