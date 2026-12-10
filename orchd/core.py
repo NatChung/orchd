@@ -8,7 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import limits, models, app_worker, intake, orch_revive, paths, question_summary, store, verify as verification, worker_health
+from . import codex_orch, limits, models, app_worker, intake, orch_revive, paths, question_summary, store, verify as verification, worker_health
 from .orch_health import owner_health
 from .runtime import (ORCH_MODELS, WORKER_MODELS,
                       UDSWriteUncertain, claude_job_alive, error_detail, worker_kind)
@@ -1534,6 +1534,8 @@ def start_orch(con, rt, model_key=None):
     key, _ = config.orch_model(model_key)
     model = ORCH_MODELS.get(key, key)
     home = orch_home()
+    if config.gpt_only():
+        return codex_orch.start(con, rt, home, model)
     if not rt.claude_trusted(home):
         raise ValueError(f"Claude has not trusted {home}. Run `claude` in that directory once and accept "
                          "the trust prompt, then run `orchd orch start` again.")
@@ -1552,7 +1554,9 @@ def stop_orch(con, rt, orch_id):
         if any(store.get_task(con, lease['task_id'])['orch_thread'] == orch_id
                for lease in task_continuations.list_pending(con)):
             raise ValueError('retained continuation forbids controller stop; original owner unchanged')
-        if orch["job_id"]:
+        if codex_orch.managed(orch):
+            codex_orch.stop(orch)
+        elif orch["job_id"]:
             rt.stop_worker(orch["job_id"])
         store.stop_orch(con, orch_id)
 
@@ -1788,6 +1792,8 @@ def _notify_orch(con, rt, orch_id, codex_bin, text):
     orch = store.get_orch(con, orch_id)
     if orch is not None and orch["kind"] == "claude":
         orch_revive.send(con, rt, orch_id, text)  # revives an Orch the daemon retired for idling (#72)
+    elif codex_orch.managed(orch):
+        codex_orch.send(codex_orch.resume_if_dead(con, rt, orch_id), text)
     else:  # Codex Orch, or an owner that was never registered
         rt.wake_orch(codex_bin, orch_id, text)
 

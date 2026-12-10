@@ -160,7 +160,10 @@ def build_parser():
     def parse_orch_model(value):
         from orchd import config
         try:
-            return config.check_orch_model(value, "--model")
+            try:
+                return config.check_orch_model(value, "--model")
+            except ValueError:
+                return config.orch_model(value)[0]
         except ValueError as error:
             raise argparse.ArgumentTypeError(str(error)) from None
 
@@ -1366,7 +1369,7 @@ def main(argv=None):
     if args.cmd == "orch start":
         row = core.start_orch(con, rt, args.model)
         print(f"orch {row['id']} ({row['model']}) job {row['job_id']}", flush=True)
-        if not args.no_attach:
+        if not args.no_attach and row["job_id"]:
             rt.attach(row["job_id"])
     elif args.cmd == "orch stop":
         core.stop_orch(con, rt, args.orch_id)

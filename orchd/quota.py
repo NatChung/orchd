@@ -646,6 +646,9 @@ def shadow(snapshot, *, backend='exec', task_type=None, author_model=None, now=N
     for alias, entry in cat.items():
         if entry['tier'] == 1:
             tier1.setdefault(models.quota_provider(alias), alias)
+    from . import config
+    if config.gpt_only():
+        tier1 = {"sol": config.worker_model()[0]}
     allowed = [p for p in ('sol', 'sonnet') if p in tier1]
     if backend == 'app-server':
         allowed = [p for p in allowed if cat[tier1[p]]['vendor'] == 'codex']
@@ -688,7 +691,8 @@ def shadow(snapshot, *, backend='exec', task_type=None, author_model=None, now=N
         best = max(usable)[0]
         # Scores within TIE_MARGIN of the best are a tie: prefer the Codex bucket, then the higher score.
         selected = max((u for u in usable if best - u[0] <= TIE_MARGIN), key=lambda u: (u[1], u[0]))[2]
-    reason = ('review requires another provider; ' if review else '')
+    reason = ('independent GPT reviewer; ' if review and set(tier1) == {'sol'} else
+              'review requires another provider; ' if review else '')
     sol_used = max((w['used_percent'] for w in snapshot['sol']['windows']
                     if w.get('state') == 'known' and number(w.get('used_percent'))), default=None)
     if (selected == 'sonnet' and 'sol' in allowed and 'sol' not in recent_limited and snapshot['sol']['state'] != 'known'

@@ -121,6 +121,16 @@ def _file_value(data, file, key, validate=True):
     return _check(section[name], str(file), key) if validate else section[name]
 
 
+def gpt_only(env=None):
+    section = _read(env)[1].get("profile", {})
+    if not isinstance(section, dict):
+        raise ValueError("[profile] must be a table")
+    profile = section.get("provider", "mixed")
+    if profile not in ("mixed", "gpt-only"):
+        raise ValueError(f"unknown provider profile: {profile}")
+    return profile == "gpt-only"
+
+
 def worker_model(explicit=None, env=None):
     """(model alias, source) with source one of flag, env, file, default."""
     env = os.environ if env is None else env
@@ -131,11 +141,22 @@ def worker_model(explicit=None, env=None):
     for value, source in ((flag, "flag"), (from_env, "env"), (from_file, "file")):
         if value is not None:
             return value, source
-    return FACTORY_WORKER_MODEL, "default"
+    return ("sol" if gpt_only(env) else FACTORY_WORKER_MODEL), "default"
 
 
 def orch_model(explicit=None, env=None):
     """(Claude alias or model ID, source) for a newly launched Orch."""
+    if gpt_only(env):
+        from . import models
+        env = os.environ if env is None else env
+        raw = env.get("ORCHD_ORCH_MODEL")
+        setting = _read(env)[1].get("orch", {}).get("model")
+        for value, source in ((explicit, "flag"), (raw, "env"), (setting, "file"), ("astra", "default")):
+            if value is not None:
+                alias = models.alias_for(value, env)
+                if alias is None or models.vendor_of(alias, env) != "codex":
+                    raise ValueError(f"GPT-only Orch requires a configured GPT model: {value}")
+                return models.catalog(env)[alias]["id"], source
     if explicit is not None:
         return check_orch_model(explicit, "flag (Orch model)"), "flag"
     env = os.environ if env is None else env
@@ -284,7 +305,10 @@ def _key(key):
 
 def set_value(key, value, env=None, home=None):
     _key(key)
-    _check(value, "value", key)
+    if key == "orch-model" and gpt_only(env):
+        orch_model(value, env)
+    else:
+        _check(value, "value", key)
     text, data = _read(env, home)
     _file_value(data, path(env, home), key, validate=False)  # a bad current value must stay fixable
     _save(text, data, key, value, env, home)
@@ -321,7 +345,7 @@ def show(env=None):
             "projects-dir": {"value": projects, "source": projects_source},
             "models": {a: dict(e) for a, e in models.catalog(env).items()},
             "interface": dict(zip(("model", "effort"), interface_settings(env))),
-            "review": "always the other vendor than the author, same tier when possible (terra<->sonnet, "
+            "review": "independent GPT worker" if gpt_only(env) else "always the other vendor than the author, same tier when possible (terra<->sonnet, "
                       "sol->sonnet, fable<->astra by default); not configurable"}
 
 

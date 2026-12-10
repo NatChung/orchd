@@ -85,6 +85,10 @@ def _wake(con, rt, owner, text):
     """Raise when the Orch cannot be reached; revive a retired Claude Orch like the entry does."""
     from . import entry, orch_revive
     orch = store.get_orch(con, owner)
+    from . import codex_orch
+    if codex_orch.managed(orch):
+        codex_orch.send(codex_orch.resume_if_dead(con, rt, owner), text)
+        return
     if orch is not None and orch["kind"] != "claude":
         rt.wake_orch(rt.codex, owner, text)
         return

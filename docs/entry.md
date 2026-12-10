@@ -351,3 +351,35 @@ Outcomes never use an empty list to mean "no history":
 
 JSON is printed for every outcome; non-zero outcomes also print one line to
 stderr. Top-level `complete` is true only for `ok`.
+
+### GPT-only per-chat profile
+
+Use a separate instance root, state database and config directory as in the per-chat setup above.
+Before running `orchd init --entry-per-thread`, create `config.toml` in that config directory:
+
+```toml
+[profile]
+provider = "gpt-only"
+
+[interface]
+model = "gpt-6.1-terra"
+effort = "low"
+
+[orch]
+model = "astra"
+
+[worker]
+model = "sol"
+
+[models.astra]
+id = "gpt-6.2-astra"
+
+[models.sol]
+id = "gpt-6.2-sol"
+```
+
+Use model IDs available to your Codex account. Open the generated interface as a Local project.
+The first status or relay starts a private Codex app-server Orch. Reopening a chat uses the saved
+Orch and thread, including when its previous process is confirmed gone. A deliberately stopped
+Orch stays offline. Worker dispatch, review and escalation select from the instance's GPT catalog.
+Each review runs as an independent worker. A profile without this setting uses the existing mixed defaults.

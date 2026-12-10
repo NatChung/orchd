@@ -20,7 +20,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import entry_attachments, issue_links, orch_revive, paths, question_summary, store
+from . import codex_orch, entry_attachments, issue_links, orch_revive, paths, question_summary, store
 from .orch_health import owner_health
 from .runtime import error_detail, redact
 
@@ -62,6 +62,8 @@ def reachability(con, rt, orch_id):
         return {"state": "dead", "reason": "orch_unregistered"}
     if orch["stopped_at"] is not None:
         return {"state": "dead", "reason": "orch_stopped"}
+    if orch["kind"] == "codex":
+        return owner_health(orch, None)
     try:
         jobs = rt.live_jobs()
     except Exception:
@@ -81,7 +83,7 @@ def bind(con, rt, orch_id, entry_id=DEFAULT_ENTRY, force=False, *, in_transactio
     orch = store.get_orch(con, orch_id)
     if orch is None:
         raise ValueError(f"unknown orch {orch_id}")
-    if orch["kind"] != "claude":
+    if orch["kind"] != "claude" and not (per_chat and codex_orch.managed(orch)):
         raise ValueError(f"orch {orch_id} is {orch['kind']}; the entry binds only a Claude Orch started by `orchd orch start`")
     health = reachability(con, rt, orch_id)
     if health["state"] == "dead":
@@ -604,6 +606,8 @@ def deliver_inbound(con, rt, entry_id):
                 con.executemany("UPDATE entry_messages SET delivery_error=? WHERE id=?",
                                 [(error, r["id"]) for r in rows])
                 return {r["id"]: "not_delivered" for r in rows}
+        if store.get_orch(con, orch_id)["kind"] == "codex":
+            return _send(con, rows, orch_id, lambda row: codex_orch.send(store.get_orch(con, orch_id), inbound_wake(row)))
         return _send(con, rows, orch_id, lambda row: orch_revive.send(con, rt, orch_id, inbound_wake(row)))
 
 
@@ -1164,6 +1168,10 @@ def binding(con, rt, start_orch, new=False, entry_id=DEFAULT_ENTRY, *, thread_id
     row = con.execute("SELECT * FROM entries WHERE id=?", (entry_id,)).fetchone()
     health = reachability(con, rt, row["orch_id"]) if row is not None else None
     revived = False
+    if row is not None and not new and health["reason"] == "codex_process_gone":
+        owner = codex_orch.resume_if_dead(con, rt, row["orch_id"])
+        health = reachability(con, rt, owner["id"])
+        revived = health["state"] in ("alive", "idle")
     replace_hint = ("" if is_per_chat_id(entry_id) else
                     " Run `orchd binding --new` to start a new Orch and bind the interface to it")
     seen = orch_revive.retired(rt, store.get_orch(con, row["orch_id"]), health) if row is not None and not new else None

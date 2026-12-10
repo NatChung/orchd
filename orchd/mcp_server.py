@@ -299,6 +299,13 @@ _dispatch_spec['properties']['attachment_refs'] = {
     'items': {'type': 'object', 'additionalProperties': False,
               'properties': {'attachment_id': {'type': 'string'}, 'message_id': {'type': 'string'}},
               'oneOf': [{'required': ['attachment_id']}, {'required': ['message_id']}]}}
+from . import config as profile_config
+if profile_config.gpt_only():
+    dispatch_tool = next(tool for tool in TOOLS if tool["name"] == "dispatch")
+    dispatch_tool["description"] = ("Dispatch a GPT worker in an isolated worktree. Honor an explicitly "
+                                    "selected GPT worker, including Sol for investigation. "
+                                    "Use a separate GPT worker for review.")
+    _dispatch_spec["properties"]["model"]["description"] = "Configured GPT worker alias; omission uses the profile default."
 _batch_item_spec = dict(_dispatch_spec, properties=dict(_dispatch_spec['properties'],
     model=dict(_dispatch_spec['properties']['model'], default='auto',
                description='Optional; batch defaults to auto. Explicit sol/sonnet respected.')))
@@ -1000,7 +1007,8 @@ def _thread_entry(con, rt, thread, *, resume=False):
                 nonlocal started_id
                 orch = core.start_orch(con, rt)
                 started_id = orch["id"]
-                wait_alive(con, rt, started_id)
+                if orch["kind"] != "codex":
+                    wait_alive(con, rt, started_id)
                 return orch
 
             try:
@@ -1054,7 +1062,7 @@ def entry_call(name, args, meta, con, rt, entry_id, *, per_thread=False):
     created = False
     if per_thread:
         thread, turn_id = _entry_thread(meta, interface_home=paths.interface_home().resolve())
-        entry_id, created, resume_warning = _thread_entry(con, rt, thread, resume=name == "status")
+        entry_id, created, resume_warning = _thread_entry(con, rt, thread, resume=name in ("relay", "status"))
     elif name in ("relay", "status", "orch_restart", "orch_upgrade", "instance_check", "instance_apply"):
         try:
             thread, turn_id = _entry_thread(meta)
