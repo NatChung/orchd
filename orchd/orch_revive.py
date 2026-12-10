@@ -5,7 +5,7 @@ Retired is not stopped: `stopped_at` is set only by `orchd orch stop`, and a sto
 A revive resumes the same conversation (`claude --bg --resume`). Claude runs it as a new job and session, so
 the row's job_id and session_id change; the orch_id, socket path and Desktop binding stay.
 """
-from . import paths, store
+from . import paths, store, reviewer_recovery
 from .orch_health import owner_health
 
 REVIVABLE = ("job_absent", "job_failed", "job_retired")  # owner_health reasons that mean the job ended, not that we cannot tell
@@ -51,14 +51,18 @@ def revive(con, rt, orch_id, seen_job=None):
                 return orch
         # Spawn under the flock only, never inside a SQLite write transaction.
         sock, job, session = rt.start_orch(orch_id, orch["model"], paths.orch_home(), resume=orch["session_id"])
-        with store.immediate(con):
-            changed = con.execute(
-                "UPDATE orchs SET socket=?, job_id=?, session_id=? "
-                "WHERE id=? AND job_id IS ? AND session_id IS ? AND stopped_at IS NULL",
-                (sock, job, session, orch_id, orch["job_id"], orch["session_id"])).rowcount
-        if changed != 1:
+        try:
+            with store.immediate(con):
+                changed = con.execute(
+                    "UPDATE orchs SET socket=?, job_id=?, session_id=? "
+                    "WHERE id=? AND job_id IS ? AND session_id IS ? AND stopped_at IS NULL",
+                    (sock, job, session, orch_id, orch["job_id"], orch["session_id"])).rowcount
+                if changed != 1:
+                    raise RuntimeError(f"orch {orch_id} changed while reviving it; stopped the resumed job {job}")
+                reviewer_recovery.record_resume(con, orch, store.get_orch(con, orch_id))
+        except BaseException:
             rt.stop_worker(job)
-            raise RuntimeError(f"orch {orch_id} changed while reviving it; stopped the resumed job {job}")
+            raise
         return store.get_orch(con, orch_id)
 
 

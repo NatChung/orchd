@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 
-from . import legacy_continuations as legacy, store, task_continuations, task_origins
+from . import legacy_continuations as legacy, store, task_continuations, task_origins, reviewer_recovery
 
 
 def _json(value):
@@ -47,7 +47,8 @@ def _owner(con, grant):
     expected = grant['reviewer']
     owner = store.get_orch(con, expected['id'])
     if (not owner or owner['kind'] != 'claude' or owner['stopped_at'] is not None
-            or any(owner[k] != expected[k] for k in ('session_id', 'job_id')) or not owner['socket']):
+            or reviewer_recovery.identity(owner) != reviewer_recovery.epochs(con, grant)[-1]
+            or not owner['socket']):
         raise PermissionError('exact delegated reviewer unavailable or changed')
     return owner
 
@@ -277,6 +278,15 @@ def offer(source_con, rt, binding, request):
     target, grant_id, grant = _target(source_con, binding)
     with closing(target):
         envelope = _envelope(source_con, rt, grant, binding, request)
+        profile = json.loads(Path(binding['profile']).read_text(encoding='utf-8'))
+        if profile.get('reviewer_recovery'):
+            owner = _owner(target, grant)
+            if not rt.socket_listening(owner['socket']):
+                import subprocess
+                # Separate process: never start a target Orch with the source worker's profile.
+                subprocess.run([sys.executable, '-I', '-m', 'orchd.reviewer_recovery', binding['profile']],
+                               check=True, capture_output=True, text=True, timeout=90)
+                _owner(target, grant)
         raw = _json(envelope)
         key = binding['id'] + ':' + request['request_id']
         review_id = 'drr_' + _sha(grant_id + ':' + key)
@@ -351,7 +361,7 @@ def read(con, review_id, *, rt):
     receipt = _json(dict(reviewer=caller, review_id=review_id, version=row['digest']))
     with store.immediate(con):
         _grant(con, row['grant_id'])
-        con.execute('UPDATE delegated_review_requests SET read_receipt=COALESCE(read_receipt,?) WHERE review_id=?', (receipt, review_id))
+        con.execute('UPDATE delegated_review_requests SET read_receipt=? WHERE review_id=? AND approval_json IS NULL', (receipt, review_id))
     return dict(review_id=review_id, version=row['digest'], reviewer=caller, **envelope)
 
 
@@ -384,9 +394,9 @@ def decision(source_con, rt, binding, request):
         if row['envelope_json'] != _json(envelope) or row['digest'] != _sha(row['envelope_json']):
             raise PermissionError('native approval source evidence changed')
         value = json.loads(row['approval_json'])
-        receipt = _json(dict(reviewer=grant['reviewer'], review_id=review_id, version=row['digest']))
+        receipt = _json(dict(reviewer=value['reviewer'], review_id=review_id, version=row['digest']))
         if (row['read_receipt'] != receipt or value['read_receipt_sha256'] != _sha(receipt)
-                or value['reviewer'] != grant['reviewer'] or value['review_id'] != review_id
+                or value['reviewer'] not in reviewer_recovery.epochs(target, grant) or value['review_id'] != review_id
                 or value['version'] != row['digest'] or value['body_sha256'] != _sha(value['text'])):
             raise PermissionError('exact native delegated approval receipt required')
         with store.immediate(target):
