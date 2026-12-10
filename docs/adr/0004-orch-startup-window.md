@@ -11,7 +11,7 @@ status: proposed
 
 - **`owner_health` 不改。** `orch list`、`adopt`、`binding --status` 的語意與回傳值不變：單次快照裡 pid／status 都空仍是 `dead / job_retired`。
   單次快照分不出「還沒啟動完」和「已退場」，這個歧義由**需要等待的呼叫端**處理，不放進共用判定。
-- **窗口只存在於 restart，且只在剛 `start_orch` 之後。** restart 在 adopt 前多一步 `wait-alive`（`orch_restart.wait_alive`），輪詢新 Orch 的 `owner_health`：
+- **窗口只套用在入口剛 `start_orch` 之後。** restart 在 adopt 前執行 `wait-alive`（`orch_restart.wait_alive`）；一般 CLI 首次 `binding` 與 `binding --new` 在 bind 前也沿用這個等待。per-thread MCP 的首次啟動已採相同做法。輪詢新 Orch 的 `owner_health`：
   - `alive`：往下做 adopt。
   - `job_retired`、`job_unverified`、`runtime_unavailable`：可能只是啟動中，每 `STARTUP_POLL_SECONDS`（1 秒）重查。
   - 其他原因（`job_absent`、`job_failed`、`job_missing`、`kind_unsupported` 等）：明確的死亡或錯誤，**不等**，立刻失敗。
@@ -23,6 +23,7 @@ status: proposed
 - **死亡不從啟動窗口推論。** 等到的只有 `alive`（pid 為正整數且 status 是 idle／waiting／busy）才放行；逾時視為失敗而不是成功。
   真的退場的 job 會一路維持 `job_retired`，等滿上限後被拒絕，且舊 Orch 的任務與綁定都還沒動。
 - 舊 Orch 的 `confirm-dead` 不受影響：它仍用單次 `owner_health` 加 socket 探測，不套用啟動窗口。
+- 一般 CLI binding 若等待失敗，只停止本次新建且尚未被 entry 綁定的 Orch，保留原有綁定；錯誤仍包含真正的失敗或逾時原因。清理本身失敗時另列新 Orch ID，要求檢查後再重試。已綁定 Orch 的查詢與明確 `binding --to` 不增加等待，也不把未知狀態改判為在線。
 
 ## 重跑不是冪等的
 
