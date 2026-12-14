@@ -22,11 +22,12 @@ def _source(con, owner):
 
 def _idle(rt, old):
     jobs = rt.live_jobs()
-    job = (jobs or {}).get(old["job_id"], {})
-    if (owner_health(old, jobs)["state"] != "alive" or job.get("status") != "idle"
+    job = jobs[old["job_id"]] if owner_health(old, jobs)["state"] == "alive" else {}
+    if (job.get("status") != "idle"
             or job.get("sessionId") != old["session_id"]
-            or Path(job.get("cwd") or "/").resolve() != paths.orch_home().resolve()
-            or not rt.socket_listening(old["socket"])):
+            or not isinstance(job.get("cwd"), str) or not job["cwd"]
+            or Path(job["cwd"]).resolve() != paths.orch_home().resolve()
+            or rt.socket_listening(old["socket"]) is not True):
         raise ValueError(f"{old['id']}: Claude job not confirmed idle in this home")
 
 
@@ -44,15 +45,19 @@ def _handoff(rt, old, token):
                 "End the file with a standalone HANDOFF_COMPLETE line. Return to idle.")
     deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
-        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 32768:
-            text = path.read_text(encoding="utf-8").strip()
-            if text.endswith("HANDOFF_COMPLETE") and len(text) > 30:
-                # The file can be complete while Claude is still finishing its turn.
-                # Wait outside transport locks, then revalidate the source at cutover.
-                job = (rt.live_jobs() or {}).get(old["job_id"], {})
-                if job.get("status") == "idle":
-                    _idle(rt, old)
-                    return path, text
+        text = ""
+        try:
+            if path.is_file() and not path.is_symlink() and path.stat().st_size <= 32768:
+                text = path.read_text(encoding="utf-8").strip()
+        except (FileNotFoundError, UnicodeDecodeError):
+            pass  # Claude may still be writing the file.
+        if len(text) > 30 and text.splitlines()[-1] == "HANDOFF_COMPLETE":
+            # The file can be complete while Claude is still finishing its turn.
+            # Wait outside transport locks, then revalidate the source at cutover.
+            jobs = rt.live_jobs()
+            if owner_health(old, jobs)["state"] == "alive" and jobs[old["job_id"]]["status"] == "idle":
+                _idle(rt, old)
+                return path, text
         time.sleep(1)
     raise TimeoutError(f"No completed handoff for {old['id']}; original owner retained")
 
@@ -66,11 +71,6 @@ def _snapshot(con, owner):
                          "WHERE t.orch_thread=?", (owner,)).fetchone()[0]
     intake = con.execute("SELECT MAX(id) FROM intake_notifications WHERE owner_orch=?", (owner,)).fetchone()[0]
     return dict(tasks=tasks, questions=questions, last_entry=watermark, last_worker=worker, last_intake=intake)
-
-
-def _gone(rt, old):
-    return (owner_health(old, rt.live_jobs())["state"] == "dead"
-            and rt.socket_listening(old["socket"]) is False)
 
 
 def _check(candidate):
@@ -91,7 +91,7 @@ def _cutover(con, rt, old, binding, snapshot, candidate):
         _idle(rt, old)
         rt.stop_worker(old["job_id"])
         deadline = time.monotonic() + 15
-        while not _gone(rt, old):
+        while not orch_revive.confirmed_gone(rt, old):
             if time.monotonic() >= deadline:
                 raise RuntimeError("Claude stop unconfirmed; refusing cutover")
             time.sleep(.5)
@@ -113,8 +113,8 @@ def migrate(con, rt, owner, model, *, dry_run=False):
     with store.task_delivery(con, ["migration:" + owner], timeout=1):
         if _source(con, owner) != (old, binding):
             raise ValueError("Orch changed during selection")
-        if _gone(rt, old):
-            orch_revive.revive(con, rt, owner)
+        if orch_revive.confirmed_gone(rt, old):
+            orch_revive.revive(con, rt, owner, expected=old)
             old, binding = _source(con, owner)
             deadline = time.monotonic() + 60
             while True:
@@ -131,12 +131,17 @@ def migrate(con, rt, owner, model, *, dry_run=False):
         candidate = codex_orch.start(con, rt, paths.orch_home(), target, handoff=context)
         try:
             _cutover(con, rt, old, binding, snapshot, candidate)
-        except BaseException:
-            current = store.get_orch(con, owner)
-            if current and current["session_id"] != candidate["session_id"]:
-                codex_orch.stop(candidate)
-                if dict(current) == old and _gone(rt, old):
-                    orch_revive.revive(con, rt, owner)
+        except BaseException as error:
+            try:
+                current = store.get_orch(con, owner)
+                if current is None or current["codex_probe"] != candidate["codex_probe"]:
+                    codex_orch.stop(candidate)
+            except Exception as cleanup_error:
+                error.add_note(f"Codex candidate cleanup failed ({type(cleanup_error).__name__})")
+            try:
+                orch_revive.revive(con, rt, owner, expected=old)
+            except Exception as recovery_error:
+                error.add_note(f"Claude source recovery failed ({type(recovery_error).__name__})")
             raise
         return dict(id=owner, model=target, status="migrated", handoff=path.name, **snapshot)
 

@@ -20,9 +20,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import codex_orch, entry_attachments, issue_links, orch_revive, paths, question_summary, store
+from . import codex_orch, entry_attachments, issue_links, orch_model, orch_revive, paths, question_summary, store
 from .orch_health import owner_health
-from .runtime import error_detail, redact
+from .runtime import UDSWriteUncertain, error_detail, redact
 
 DEFAULT_ENTRY = "desktop"
 RETRYABLE = ("pending", "failed")
@@ -516,7 +516,7 @@ def _send(con, rows, recipient, transport):
             continue
         try:
             transport(row)
-        except codex_orch.TurnReceiptUnknown:
+        except (codex_orch.TurnReceiptUnknown, UDSWriteUncertain):
             # Keep the durable 'sending' receipt, surfaced as uncertain and excluded from retries.
             observed = con.execute("SELECT read_at FROM entry_messages WHERE id=?", (row["id"],)).fetchone()
             result[row["id"]] = "delivered" if observed["read_at"] is not None else "uncertain"
@@ -870,7 +870,8 @@ def status(con, rt, entry_id, thread, *, bind_thread=True):
                              "WHERE entry_id=? AND orch_id<>? AND direction='in' AND read_at IS NULL "
                              "AND delivery NOT IN ('delivered','skipped','cancelled','superseded') "
                              "GROUP BY orch_id ORDER BY orch_id", (entry_id, entry["orch_id"])).fetchall()
-    return dict(entry_id=entry_id, orch_id=entry["orch_id"], orch_health=reachability(con, rt, entry["orch_id"]),
+    return dict(entry_id=entry_id, **orch_model.identity(con, entry["orch_id"]),
+                orch_health=reachability(con, rt, entry["orch_id"]),
                 resumed=resumed,
                 current_question=dict(_public(current, body=True), wire_text=current["wire_text"]) if current else None,
                 queued_questions=len(queued_questions(con, entry)),
@@ -932,7 +933,8 @@ def inbox(con, orch_id, rt=None):
         sources = sources or entry_attachments.mentioned_images(r["body"])
         entry_attachments.present(data, entry["id"], sources)
         messages.append(data)
-    return dict(entry_id=entry["id"], messages=messages, **_questions(con, entry))
+    return dict(entry_id=entry["id"], messages=messages, **orch_model.identity(con, orch_id),
+                **_questions(con, entry))
 
 
 def _deliver_result(con, rt, entry, message_id):
