@@ -352,6 +352,15 @@ Outcomes never use an empty list to mean "no history":
 JSON is printed for every outcome; non-zero outcomes also print one line to
 stderr. Top-level `complete` is true only for `ok`.
 
+### Verify the controller model
+
+Interface `status` and Orch `entry_inbox` report the registered `orch_model` separately
+from `orch_last_turn`. The latter shows the observed Codex model ID, timestamp and
+source for the latest recorded turn. An unavailable or mismatched rollout yields
+`null`. The Orch tool `list_orchs` and `orchd orch list --json` expose the same
+fields as `model` and `last_turn` per ID. These describe the controller, independently
+of the Desktop chat model and any dispatched worker.
+
 ### Codex Orch with mixed workers
 
 In the per-chat instance's `config.toml`, keep the default mixed profile and set

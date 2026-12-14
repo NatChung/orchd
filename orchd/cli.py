@@ -2,7 +2,8 @@
 
   orchd mcp [--role orch|entry] [--entry NAME | --entry-per-thread]   run the MCP server for an Orch session, or for the Desktop entry (stdio)
   orchd orch start [--model MODEL] [--no-attach]   start a Claude Orch, then attach to it
-  orchd orch stop ID                          stop a Claude Orch
+  orchd orch stop ID                          stop a managed Orch
+  orchd orch migrate ID|--all [--provider codex] [--model MODEL] [--dry-run]   keep per-chat IDs
   orchd orch restart [OLD_ID] [--model MODEL] [--dry-run]
                                               stop, confirm death, start, adopt, and rebind Desktop
   orchd init [--from OLD_ORCH_HOME] [--no-trust]   create Orch, interface and computer-use homes; trust Orch/interface in Codex
@@ -195,6 +196,13 @@ def build_parser():
     start_options(start)
     stop = actions.add_parser("stop", help="stop a Claude Orch")
     stop.add_argument("orch_id")
+    migration = actions.add_parser("migrate", help="switch per-chat Claude Orch to Codex in place")
+    selection = migration.add_mutually_exclusive_group(required=True)
+    selection.add_argument("orch_id", nargs="?")
+    selection.add_argument("--all", action="store_true")
+    migration.add_argument("--provider", choices=["codex"], default="codex")
+    migration.add_argument("--model")
+    migration.add_argument("--dry-run", action="store_true")
     restart = actions.add_parser("restart", help="replace an Orch and adopt its open tasks")
     restart_options(restart)
     prune = actions.add_parser("prune", help="preview or apply cleanup of unbound idle Orchs")
@@ -750,7 +758,7 @@ HOME_POLICY = {
     **{('channels', action): 'skip' for action in ('status','doctor','cutover','ledger','secret','source','route','serve','setup','service')},
     ("mcp",): "write", ("pr-watch",): "skip", ("review-feedback",): "skip",
     **{("interface", a): "skip" for a in ("register", "submit", "fetch", "ack", "deregister", "list", "rebind")},
-    ("orch", "start"): "write", ("orch", "stop"): "write", ("orch", "restart"): "write",  # --dry-run -> warn
+    ("orch", "start"): "write", ("orch", "stop"): "write", ("orch", "restart"): "write", ("orch", "migrate"): "write",  # --dry-run -> warn
     ("orch", "list"): "write", ("orch", "attach"): "write",
     ("orch", "register-codex-probe"): "write",
     ("init",): "skip", ("install",): "skip", ("upgrade",): "skip",
@@ -1267,6 +1275,18 @@ def main(argv=None):
             return int(any(row["status"] == "unconfirmed" for row in report))
         except (ValueError, RuntimeError, OSError, sqlite3.Error, stats.SnapshotError, subprocess.SubprocessError) as error:
             print(f"orchd orch prune: {error}", file=sys.stderr)
+            return 1
+    if args.cmd == "orch migrate":
+        from contextlib import closing
+        from orchd import orch_migrate
+        try:
+            with closing(store.connect_readonly() if args.dry_run else store.connect()) as con:
+                orch_migrate.run(con, Runtime(), args.orch_id, args.model, args.dry_run)
+            return 0
+        except Exception as error:
+            print(f"orch migrate: {error}", file=sys.stderr)
+            for note in getattr(error, "__notes__", ()):
+                print(f"orch migrate: {note}", file=sys.stderr)
             return 1
     if args.cmd == "orch restart":
         from orchd import orch_restart, stats
