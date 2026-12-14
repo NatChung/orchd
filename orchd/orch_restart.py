@@ -91,6 +91,8 @@ def restart(con, rt, old_id=None, model=None, dry_run=False):
         old = store.get_orch(con, old_id)
         if old is None or old["kind"] != "claude" or not old["job_id"]:
             raise ValueError("OLD_ID must identify a registered Claude Orch with a job")
+        if config.orch_provider() != "claude":
+            raise ValueError("Claude restart requires a Claude Orch profile. Start a new Codex chat separately.")
         if model is None:
             model = next((k for k, v in ORCH_MODELS.items() if v == old["model"]), old["model"])
             try:

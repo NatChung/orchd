@@ -131,6 +131,34 @@ def gpt_only(env=None):
     return profile == "gpt-only"
 
 
+def orch_provider(env=None):
+    section = _read(env)[1].get("orch", {})
+    if not isinstance(section, dict):
+        raise ValueError("[orch] must be a table")
+    only = gpt_only(env)
+    provider = section.get("provider", "codex" if only else "claude")
+    if provider not in ("codex", "claude") or (only and provider != "codex"):
+        raise ValueError("Invalid [orch].provider: use codex or claude (GPT-only requires codex)")
+    return provider
+
+
+def mixed_codex(env=None):
+    return orch_provider(env) == "codex" and not gpt_only(env)
+
+
+def review_model(env=None):
+    from . import models
+    section = _read(env)[1].get("review", {})
+    if not isinstance(section, dict):
+        raise ValueError("[review] must be a table")
+    value = section.get("model")
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in models.catalog(env):
+        raise ValueError("[review].model must be a configured worker alias")
+    return value
+
+
 def worker_model(explicit=None, env=None):
     """(model alias, source) with source one of flag, env, file, default."""
     env = os.environ if env is None else env
@@ -145,17 +173,21 @@ def worker_model(explicit=None, env=None):
 
 
 def orch_model(explicit=None, env=None):
-    """(Claude alias or model ID, source) for a newly launched Orch."""
-    if gpt_only(env):
+    """(Claude alias or resolved model ID, source) for a newly launched Orch."""
+    if orch_provider(env) == "codex":
         from . import models
         env = os.environ if env is None else env
         raw = env.get("ORCHD_ORCH_MODEL")
         setting = _read(env)[1].get("orch", {}).get("model")
         for value, source in ((explicit, "flag"), (raw, "env"), (setting, "file"), ("astra", "default")):
             if value is not None:
+                if not isinstance(value, str):
+                    raise ValueError("Codex Orch model must be a string")
                 alias = models.alias_for(value, env)
+                if alias is None and re.fullmatch(r"gpt-[a-z0-9]+(?:[._-][a-z0-9]+)*", value) and not gpt_only(env):
+                    return value, source
                 if alias is None or models.vendor_of(alias, env) != "codex":
-                    raise ValueError(f"GPT-only Orch requires a configured GPT model: {value}")
+                    raise ValueError(f"Codex Orch requires a configured GPT model: {value}")
                 return models.catalog(env)[alias]["id"], source
     if explicit is not None:
         return check_orch_model(explicit, "flag (Orch model)"), "flag"
@@ -305,7 +337,7 @@ def _key(key):
 
 def set_value(key, value, env=None, home=None):
     _key(key)
-    if key == "orch-model" and gpt_only(env):
+    if key == "orch-model" and orch_provider(env) == "codex":
         orch_model(value, env)
     else:
         _check(value, "value", key)
@@ -340,13 +372,14 @@ def show(env=None):
     projects, projects_source = get_value("projects-dir", env)
     return {"file": str(path(env)), "file-source": path_source(env),
             "worker-model": {"value": model, "source": source},
+            "orch-provider": orch_provider(env),
             "orch-model": {"value": orch, "source": orch_source, "model-id": ORCH_MODELS.get(orch, orch)},
             "worker-backend": {"value": worker_backend(model), "source": "model-default"},
             "projects-dir": {"value": projects, "source": projects_source},
             "models": {a: dict(e) for a, e in models.catalog(env).items()},
             "interface": dict(zip(("model", "effort"), interface_settings(env))),
-            "review": "independent GPT worker" if gpt_only(env) else "always the other vendor than the author, same tier when possible (terra<->sonnet, "
-                      "sol->sonnet, fable<->astra by default); not configurable"}
+            "review": review_model(env) or ("independent GPT worker" if gpt_only(env) else "always the other vendor than the author, same tier when possible (terra<->sonnet, "
+                      "sol->sonnet, fable<->astra by default)")}
 
 
 def continuation_policy(repo, task_type, env=None):

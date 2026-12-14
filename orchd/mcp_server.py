@@ -306,11 +306,20 @@ if profile_config.gpt_only():
                                     "selected GPT worker, including Sol for investigation. "
                                     "Use a separate GPT worker for review.")
     _dispatch_spec["properties"]["model"]["description"] = "Configured GPT worker alias; omission uses the profile default."
+_mixed_codex = profile_config.mixed_codex()
+if _mixed_codex:
+    dispatch_tool = next(tool for tool in TOOLS if tool["name"] == "dispatch")
+    dispatch_tool["description"] = ("Start one worker in an isolated worktree. Omit model to use the "
+                                    "configured worker or reviewer. Explicit worker aliases override defaults.")
+    _dispatch_spec["properties"]["model"]["description"] = "Optional worker alias or auto for quota routing."
 _batch_item_spec = dict(_dispatch_spec, properties=dict(_dispatch_spec['properties'],
     model=dict(_dispatch_spec['properties']['model'], default='auto',
                description='Optional; batch defaults to auto. Explicit sol/sonnet respected.')))
+if _mixed_codex:
+    _batch_item_spec["properties"]["model"] = dict(_dispatch_spec["properties"]["model"])
+_batch_default = "the configured worker" if _mixed_codex else "auto"
 TOOLS.append({"name": "dispatch_batch",
-    "description": "Start 1-4 mutually independent tasks, each with its own worker/worktree. Split all mutually independent work and dispatch it concurrently, submitting consecutive batches when more than 4 tasks are ready. Keep work on the same files in the same repo, or work with ordering dependencies, together or sequential. Workers run concurrently after launch; model defaults to auto per item. Returns group_id and indexed successes/errors; partial failure does not roll back launched tasks. No queue: submit excess in the next batch without waiting for completion. Do not blindly resubmit successful items. list_open/inbox accept group_id. Quota is best-effort, no reservation or global concurrency guarantee.",
+    "description": "Start 1-4 mutually independent tasks, each with its own worker/worktree. Split all mutually independent work and dispatch it concurrently, submitting consecutive batches when more than 4 tasks are ready. Keep work on the same files in the same repo, or work with ordering dependencies, together or sequential. Workers run concurrently after launch; model defaults to " + _batch_default + " per item. Returns group_id and indexed successes/errors; partial failure does not roll back launched tasks. No queue: submit excess in the next batch without waiting for completion. Do not blindly resubmit successful items. list_open/inbox accept group_id. Quota is best-effort, no reservation or global concurrency guarantee.",
     "inputSchema": {"type": "object", "required": ["tasks"], "properties": {
         "tasks": {"type": "array", "minItems": 1, "maxItems": 4,
                   "items": _batch_item_spec}}}})

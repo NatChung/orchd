@@ -272,6 +272,14 @@ def dispatch(con, rt, *, orch_thread, repo, title, instructions, done_when, mode
             raise ValueError(f"verifies: unknown task {verifies}") from None
         if verified["status"] == "closed":
             raise ValueError(f"verifies: task {verifies} is closed")
+    if (verifies or task_type == "review") and model is None:
+        reviewer = config.review_model()
+        if verifies and (reviewer or config.mixed_codex()):
+            model = models.pair(verified["model"])
+            if not model:
+                raise ValueError("No cross-vendor reviewer available")
+        elif reviewer:
+            model = reviewer
     if auto_model:
         from .routing import select
         quota_shadow = select(con, backend=backend, task_type='review' if verifies else task_type,
@@ -405,6 +413,7 @@ def dispatch(con, rt, *, orch_thread, repo, title, instructions, done_when, mode
 def dispatch_batch(con, rt, *, orch_thread, tasks):
     """Launch independent tasks without waiting for worker completion; retain partial results."""
     from .routing import MAX_BATCH
+    from . import config
     if not orch_thread:
         raise ValueError("dispatch_batch needs the caller's thread id")
     if not isinstance(tasks, list) or not 1 <= len(tasks) <= MAX_BATCH:
@@ -419,11 +428,12 @@ def dispatch_batch(con, rt, *, orch_thread, tasks):
     else:
         group_id = "b" + uuid.uuid4().hex[:12]
     results = []
+    batch_default = None if config.mixed_codex() else "auto"
     for index, options in enumerate(tasks):
         before = {row['id'] for row in con.execute('SELECT id FROM tasks WHERE group_id=?', (group_id,))}
         try:
             task = dispatch(con, rt, orch_thread=orch_thread, group_id=group_id,
-                            **dict({'model': 'auto'}, **options))
+                            **dict({'model': batch_default}, **options))
             results.append(dict(index=index, task_id=task['id'], status=task['status'],
                                 model=task['model'], model_reason=task['model_reason'], worktree=task['worktree'],
                                 branch=task['branch'],
@@ -1534,7 +1544,7 @@ def start_orch(con, rt, model_key=None):
     key, _ = config.orch_model(model_key)
     model = ORCH_MODELS.get(key, key)
     home = orch_home()
-    if config.gpt_only():
+    if model.startswith("gpt-"):
         return codex_orch.start(con, rt, home, model)
     if not rt.claude_trusted(home):
         raise ValueError(f"Claude has not trusted {home}. Run `claude` in that directory once and accept "

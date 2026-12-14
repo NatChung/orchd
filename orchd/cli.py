@@ -169,7 +169,7 @@ def build_parser():
 
     def start_options(command):
         command.add_argument("--model", type=parse_orch_model,
-                             help="opus, sonnet, or a Claude model ID; defaults to the Orch setting")
+                             help="Orch model alias or ID for the configured provider")
         command.add_argument("--no-attach", action="store_true",
                              default=False)
 

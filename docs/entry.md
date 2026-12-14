@@ -352,6 +352,41 @@ Outcomes never use an empty list to mean "no history":
 JSON is printed for every outcome; non-zero outcomes also print one line to
 stderr. Top-level `complete` is true only for `ok`.
 
+### Codex Orch with mixed workers
+
+In the per-chat instance's `config.toml`, keep the default mixed profile and set
+the Orch provider independently. For example, with account-supported model IDs:
+
+```toml
+[orch]
+provider = "codex"
+model = "astra"
+
+[worker]
+model = "sol"
+
+[review]
+model = "sonnet"
+
+[models.astra]
+id = "gpt-6-astra"
+
+[models.sol]
+id = "gpt-6.1-sol"
+```
+
+The Orch accepts a GPT alias or a full GPT ID. Change the catalog IDs to upgrade
+versions. Check `orchd config show` and open a fresh chat in a trusted per-chat
+installation. The first turn must succeed before registration. An unavailable
+model fails startup. Existing chats retain their Orch. Claude restart cannot
+migrate an existing chat to Codex.
+
+With this configuration, omitted models use Sol in single and batch dispatch.
+Reviews prefer Sonnet. Supply `verifies` to identify the author so a Claude
+author gets a Codex reviewer. Explicit aliases override the defaults and
+`auto` requests quota routing. Claude workers still require Claude setup and
+trust for their project. Without a provider setting the default Orch is Claude.
+
 ### GPT-only per-chat profile
 
 Use a separate instance root, state database and config directory as in the per-chat setup above.
@@ -382,4 +417,4 @@ Use model IDs available to your Codex account. Open the generated interface as a
 The first status or relay starts a private Codex app-server Orch. Reopening a chat uses the saved
 Orch and thread, including when its previous process is confirmed gone. A deliberately stopped
 Orch stays offline. Worker dispatch, review and escalation select from the instance's GPT catalog.
-Each review runs as an independent worker. A profile without this setting uses the existing mixed defaults.
+Each review runs as an independent worker. Omit the GPT-only profile to allow Claude workers.

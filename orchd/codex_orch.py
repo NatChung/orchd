@@ -8,6 +8,7 @@ import json
 import math
 import os
 import queue
+import re
 import time
 import stat
 from pathlib import Path
@@ -37,6 +38,20 @@ def private_socket(endpoint):
             or directory.st_uid != os.getuid() or stat.S_IMODE(directory.st_mode) != 0o700
             or not stat.S_ISSOCK(sock.st_mode) or sock.st_uid != os.getuid()):
         raise ValueError('Codex probe requires an owned socket in a private directory')
+
+
+def _launch_endpoint(endpoint):
+    """Pin the real socket once during spawn. Stored probes never follow symlinks."""
+    if os.name != "nt" and endpoint.is_symlink():
+        from .platform_process import validate_private
+        validate_private(endpoint.parent)
+        target = endpoint.readlink()
+        if (not target.is_absolute() or target.parent.name != f"codex-daemon-{os.getuid()}"
+                or not re.fullmatch("[0-9a-f]{64}", target.name) or target.resolve(strict=True) != target):
+            raise ValueError("Unexpected Codex daemon socket")
+        endpoint = target
+    private_socket(endpoint)
+    return endpoint
 
 
 def probe(orch):
@@ -112,11 +127,19 @@ def register(con, orch_id, pid, endpoint):
 
 
 def thread_settings(home, model):
-    policy = ("GPT-only model routing: dispatch uses the configured GPT worker default "
-              "unless the operator requests another GPT model. Review uses a new GPT worker. "
-              "Honor the requested GPT model for investigations, including Sol. "
-              "entry_inbox message IDs and interface_pending request IDs are separate. "
-              "Use origin_request_id only for an authenticated interface_pending request.")
+    from . import config
+    worker = config.worker_model()[0]
+    reviewer = config.review_model()
+    policy = (f"Dispatch with model omitted to use the configured worker ({worker}) unless a "
+              "specific model was requested. Supply model_reason and task_type. ")
+    if config.gpt_only():
+        policy += "Use GPT workers only. Review uses a new GPT worker. "
+    else:
+        policy += "Claude and Codex workers are available. Review uses a separate cross-vendor worker. "
+    if reviewer:
+        policy += f"Use task_type=review and omit model for the preferred reviewer ({reviewer}). "
+    policy += ("entry_inbox message IDs and interface_pending request IDs are separate. "
+               "Use origin_request_id only for an authenticated interface_pending request.")
     rules = (home / "AGENTS.md").read_text(encoding="utf-8")
     rules = "\n".join(line for line in rules.splitlines() if not line.startswith(
         ("- `dispatch` 必填 `model_reason`", "- 自動選模：")))
@@ -171,15 +194,15 @@ def start(con, rt, home, model, *, previous=None):
         approvals = settings["mcp_servers"]["orchd"].get("tools", {})
         if approvals.get(original, {}).get("approval_mode") == "approve":
             command[1:1] = ["-c", f'mcp_servers.orchd.tools.{descriptor["name"]}.approval_mode="approve"']
-    if os.name == "nt":
-        command[1:1] = ["-c", "project_doc_max_bytes=0"]
+    # thread_settings supplies the managed rules directly under the restricted Orch profile.
+    command[1:1] = ["-c", "project_doc_max_bytes=0"]
     with (directory / "server.log").open("ab") as log:
         server = _spawn(command, log, cwd=home)
     try:
         deadline = time.monotonic() + 20
         while not endpoint.exists() and time.monotonic() < deadline and server.poll() is None:
             time.sleep(.1)
-        private_socket(endpoint)
+        endpoint = _launch_endpoint(endpoint)
         rpc = RPC(str(endpoint))
         try:
             params = thread_settings(home, model)

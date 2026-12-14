@@ -50,6 +50,13 @@ class RestartTest(unittest.TestCase):
         self.assertIn("manual_recovery", result)
         self.rt.start_orch.assert_not_called()
 
+    def test_codex_profile_rejects_claude_restart_before_stop(self):
+        file = self.path.with_name("config.toml")
+        file.write_text('[orch]\nprovider="codex"\n')
+        with patch.dict(os.environ, {"ORCHD_CONFIG_FILE": str(file)}):
+            self.assert_no_start(self.run_restart(), "select")
+        self.rt.stop_worker.assert_not_called()
+
     def test_normal_sequence_adopts_real_task_and_reads_back_binding(self):
         tid = self.task()
         worker = dict(store.get_task(self.con, tid))
