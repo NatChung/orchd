@@ -14,6 +14,10 @@ orchd 管理多個 AI coding agent 任務：Orch 拆解工作並派工，worker 
 
 先完成各供應商登入，再對自己的專案與 Orch home 接受 trust 提示。憑證保留在各 CLI 的登入設定。
 
+## 外部訊息接收
+
+Slack、LINE、Email 由各自的外部服務處理。需要來回對話時用 [orchd interface](docs/interface.md)，背景事件用 [orchd intake](docs/intake.md)。若仍依賴舊版內建 Channels，請先看[切換與回復步驟](docs/external-listeners.md)，再升級。
+
 ## 安裝與更新
 
 ```sh

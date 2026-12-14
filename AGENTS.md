@@ -21,4 +21,4 @@ Single-context: `GLOSSARY.md` points to the existing vocabulary in `CONTEXT.md`;
 
 ## Session entry
 
-For new-machine installation or channel setup, read the README installation section and `docs/channels-setup.md`. Explain the human steps, the state after each step, and the remaining limitations.
+For new-machine installation or channel setup, read the README installation section and `docs/external-listeners.md`. Explain the human steps, the state after each step, and the remaining limitations.

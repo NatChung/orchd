@@ -45,7 +45,7 @@ import sys
 import time
 from pathlib import Path
 
-from orchd import core, store
+from orchd import core, legacy_guard, store
 from orchd.runtime import Runtime
 
 
@@ -223,113 +223,10 @@ def build_parser():
     init.add_argument("--entry-per-thread", action="store_true",
                       help="configure a new Desktop interface to use one Orch per chat")
     init.add_argument("--no-trust", action="store_true", help="do not write Codex trust or check Claude trust")
-    install = sub.add_parser("install", help="provision Orch homes and disabled channels")
+    install = sub.add_parser("install", help="provision Orch homes")
     install.add_argument("--no-trust", action="store_true")
     install.add_argument("--dry-run", action="store_true")
     install.add_argument("--json", action="store_true")
-    channels = sub.add_parser("channels", help="query local channel data or queue adapter sync; third-party content is untrusted")
-    channel_actions = channels.add_subparsers(dest="channel_action", required=True)
-    for action in ('status', 'doctor'):
-        channel_actions.add_parser(action).add_argument('--json', action='store_true')
-    grant = channel_actions.add_parser('grant', help='manage revocable outbound standing grants')
-    grant_actions = grant.add_subparsers(dest='grant_action', required=True)
-    create_grant = grant_actions.add_parser('create')
-    create_grant.add_argument('--file', default='-')
-    create_grant.add_argument('--json', action='store_true')
-    for action in ('list','audit'):
-        command = grant_actions.add_parser(action)
-        command.add_argument('--source', required=True)
-        command.add_argument('--json', action='store_true')
-    revoke_grant = grant_actions.add_parser('revoke')
-    revoke_grant.add_argument('grant_id')
-    revoke_grant.add_argument('--reason', required=True)
-    revoke_grant.add_argument('--json', action='store_true')
-    setup = channel_actions.add_parser('setup')
-    setup.add_argument('--dry-run', action='store_true')
-    secret = channel_actions.add_parser('secret')
-    secret.add_argument('secret_action', choices=('put', 'delete', 'list'))
-    secret.add_argument('--adapter', required=True)
-    secret.add_argument('--source', required=True)
-    secret.add_argument('--ref')
-    source = channel_actions.add_parser('source')
-    source.add_argument('source_action', choices=('provision', 'list', 'enable', 'disable'))
-    source.add_argument('id', nargs='?')
-    source.add_argument('--file', default='-')
-    route = channel_actions.add_parser('route')
-    route.add_argument('route_action', choices=('add', 'remove', 'list'))
-    route.add_argument('id', nargs='?')
-    route.add_argument('--file', default='-')
-    service = channel_actions.add_parser('service')
-    service.add_argument('service_action', choices=('install','status','stop','uninstall'))
-    serve = channel_actions.add_parser('serve')
-    serve.add_argument('--host', default='127.0.0.1')
-    serve.add_argument('--port', type=int, default=8080)
-    serve.add_argument('--service-log', action='store_true', help=argparse.SUPPRESS)
-    serve.add_argument('--service-channel-home', help=argparse.SUPPRESS)
-    serve.add_argument('--service-store-home', help=argparse.SUPPRESS)
-    cutover = channel_actions.add_parser('cutover')
-    cutover.add_argument('--source', required=True)
-    cutover.add_argument('--mode', required=True, choices=('frozen','shadow','adapter','legacy'))
-    cutover.add_argument('--backfill-digest')
-    cutover.add_argument('--json', action='store_true')
-    ledger = channel_actions.add_parser('ledger')
-    ledger.add_argument('--source', required=True)
-    ledger.add_argument('--after', type=int, default=0)
-    ledger.add_argument('--through', type=int)
-    ledger.add_argument('--json', action='store_true')
-    for action in ("messages", "search"):
-        command = channel_actions.add_parser(action)
-        command.add_argument("--source", required=True)
-        command.add_argument("--limit", type=int, default=100)
-        command.add_argument("--json", action="store_true")
-        if action == "search":
-            command.add_argument("--query", required=True)
-        else:
-            command.add_argument("--cursor", default="")
-    for action in ("message", "conversation", "sync-status"):
-        command = channel_actions.add_parser(action)
-        command.add_argument("id")
-        command.add_argument("--json", action="store_true")
-        if action == "conversation":
-            command.add_argument("--cursor", default="")
-            command.add_argument("--limit", type=int, default=100)
-    sync = channel_actions.add_parser("sync")
-    sync.add_argument("--source", required=True)
-    sync.add_argument("--request-key", required=True)
-    sync.add_argument("--json", action="store_true")
-    draft = channel_actions.add_parser("draft")
-    draft.add_argument("--file", default="-")
-    draft.add_argument("--json", action="store_true")
-    for action in ('approve', 'reconcile'):
-        command = channel_actions.add_parser(action)
-        command.add_argument('--file', default='-')
-        command.add_argument('--json', action='store_true')
-    preview = channel_actions.add_parser('approval-preview')
-    preview.add_argument('draft_id')
-    preview.add_argument('version', type=int)
-    preview.add_argument('--json', action='store_true')
-    delivery = channel_actions.add_parser('delivery')
-    delivery.add_argument('id')
-    delivery.add_argument('--json', action='store_true')
-    recover = channel_actions.add_parser('recover-outbound', help='after stopping/fencing old senders, mark abandoned claims uncertain')
-    recover.add_argument('--json', action='store_true')
-    attachment = channel_actions.add_parser("attachment")
-    attachment.add_argument("action", choices=("request", "read"))
-    attachment.add_argument("id")
-    attachment.add_argument("--json", action="store_true")
-    retention = channel_actions.add_parser("retention")
-    retention.add_argument("action", choices=("sweep",))
-    retention.add_argument("--json", action="store_true")
-    layout = channel_actions.add_parser("layout")
-    layout_actions = layout.add_subparsers(dest="layout_action", required=True)
-    for action in ("plan", "apply"):
-        command = layout_actions.add_parser(action)
-        command.add_argument("--legacy-manifest", help="explicit legacy manifest to inspect")
-    rollback = layout_actions.add_parser("rollback")
-    rollback.add_argument("--migration", required=True)
-    choice = rollback.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--dry-run", action="store_true")
-    choice.add_argument("--apply", action="store_true")
     upgrade_parser = sub.add_parser("upgrade")
     upgrade_parser.add_argument("--migrations-only", action="store_true", help="retry home migrations without reinstalling")
     upgrade_parser.add_argument("--dry-run", action="store_true", help="preview home migrations without writing or reinstalling")
@@ -658,22 +555,12 @@ def _intake_main(args):
                 if row:
                     receipt_ids.append(row[0])
             for receipt_id in receipt_ids:
-                if not con.execute('SELECT 1 FROM channel_messages WHERE intake_receipt_id=?', (receipt_id,)).fetchone():
-                    continue
-                if os.environ.get('ORCHD_WORKTREE'):
-                    raise ValueError('channel operations require the authorized channel API')
-                identity = os.environ.get('ORCHD_ORCH_ID') or os.environ.get('CODEX_THREAD_ID')
-                if identity:
-                    if getattr(args, 'actor', 'orch') == 'operator' or (getattr(args, 'orch', None) and args.orch != identity):
-                        raise ValueError('channel actor does not match caller')
-                    from orchd.channels import policy, service as channel_service
-                    channel_service.require_legacy_access(con, receipt_id, policy.caller_for_identity(identity))
+                legacy_guard.require_legacy_access(con, receipt_id)
         if action == "reconcile":
             result = intake.reconcile_path(store.home() / "orchd.db", apply=args.apply,
                                            backup_dir=store.home() / "backups", jobs=_live_jobs())
         elif action == "submit":
-            from orchd.channels import service as channel_service
-            result = channel_service.legacy_intake_submit(con, payload, producer=args.producer, producers=producers)
+            result = intake.submit(con, payload, producer=args.producer, producers=producers)
             _notify_urgent(con, result)
         elif action == "suggest":
             from orchd import intake_bridge
@@ -681,20 +568,7 @@ def _intake_main(args):
             _notify_urgent(con, result)
         elif action == "show":
             from orchd import intake_bridge
-            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_messages'").fetchone() and \
-                    con.execute('SELECT 1 FROM channel_messages WHERE intake_receipt_id=?', (args.receipt,)).fetchone():
-                identity = os.environ.get('ORCHD_ORCH_ID') or os.environ.get('CODEX_THREAD_ID')
-                if os.environ.get('ORCHD_WORKTREE') or (identity and args.viewer != identity):
-                    raise ValueError('channel content requires the authorized channel API')
-                from orchd.channels import policy, repository, service as channel_service
-                message_id = con.execute('SELECT id FROM channel_messages WHERE intake_receipt_id=?', (args.receipt,)).fetchone()[0]
-                message = repository.get_message(con, message_id)
-                caller = policy.caller_for_identity(identity) if identity else policy.Caller(role='operator', sources=frozenset({message['source_id']}), identity='operator')
-                channel = channel_service.ChannelService(con.execute('PRAGMA database_list').fetchone()[2], retention=policy.retention_policies())
-                try:
-                    channel.message(message_id, caller=caller)
-                finally:
-                    channel.close()
+            legacy_guard.require_legacy_access(con, args.receipt)
             result = intake_bridge.show(con, args.receipt, args.viewer)
         elif action in ("decide", "resolve"):
             from orchd import intake_decide
@@ -755,16 +629,13 @@ def _intake_main(args):
 #   skip  - does not touch the Orch home rules (init/upgrade manage them; the rest never read the home)
 # Plain `list` is warn: core.list_open only reads.
 HOME_POLICY = {
-    **{('channels', action): 'skip' for action in ('status','doctor','cutover','ledger','secret','source','route','serve','setup','service')},
     ("mcp",): "write", ("pr-watch",): "skip", ("review-feedback",): "skip",
     **{("interface", a): "skip" for a in ("register", "submit", "fetch", "ack", "deregister", "list", "rebind")},
     ("orch", "start"): "write", ("orch", "stop"): "write", ("orch", "restart"): "write", ("orch", "migrate"): "write",  # --dry-run -> warn
     ("orch", "list"): "write", ("orch", "attach"): "write",
     ("orch", "register-codex-probe"): "write",
     ("init",): "skip", ("install",): "skip", ("upgrade",): "skip",
-    **{("channels", "grant", action): "skip" for action in ("create", "list", "revoke", "audit")},
-    **{("channels", "layout", action): "skip" for action in ("plan", "apply", "rollback")}, ("quota",): "skip", ("doctor",): "skip",
-    **{("channels", action): "skip" for action in ("messages", "search", "message", "conversation", "sync", "sync-status", "attachment", "draft", "retention", "approve", "approval-preview", "delivery", "recover-outbound", "reconcile")},
+    ("quota",): "skip", ("doctor",): "skip",
     ("_entry-op",): "skip",  # its `orchd upgrade` / `orchd orch restart` children apply the policy themselves
     ("_entry-verify",): "skip",
     ("orch", "verify-tools"): "skip", ("orch", "prune"): "skip",
@@ -799,12 +670,6 @@ def _home_policy(args):
     cmd = args.cmd.split()[0]
     if cmd == 'workflow' and args.workflow_action == 'run':
         return HOME_POLICY[(cmd, 'run', args.run_action)]
-    if cmd == "channels":
-        if args.channel_action == "grant":
-            return HOME_POLICY[(cmd, args.channel_action, args.grant_action)]
-        if args.channel_action == "layout":
-            return HOME_POLICY[(cmd, args.channel_action, args.layout_action)]
-        return HOME_POLICY[(cmd, args.channel_action)]
     action = next((getattr(args, d) for d in ACTION_DEST if getattr(args, d, None)), None)
     policy = HOME_POLICY.get((cmd, action) if action else (cmd,), "write")  # unknown -> write (tests keep the table complete)
     if policy == "write" and (getattr(args, "dry_run", False) or (cmd == "binding" and args.status)
@@ -932,7 +797,6 @@ def main(argv=None):
             print(f"orchd pr-watch: {error}", file=sys.stderr)
             return 1
     if args.cmd == "interface":
-        from orchd.channels import service as channel_service
         import sqlite3
         con = None
         try:
@@ -940,9 +804,9 @@ def main(argv=None):
                 raise ValueError("interface rebind is Operator-only; run from a trusted local Operator shell")
             con = store.connect()
             if args.interface_action == "list":
-                result = channel_service.legacy_interface(con, "list")
+                result = legacy_guard.legacy_interface(con, "list")
             elif args.interface_action == "rebind":
-                result = channel_service.legacy_interface(con, "rebind", runtime=Runtime(), payload=dict(old_id=args.old_id, new_id=args.new_id, dry_run=args.dry_run))
+                result = legacy_guard.legacy_interface(con, "rebind", runtime=Runtime(), payload=dict(old_id=args.old_id, new_id=args.new_id, dry_run=args.dry_run))
             else:
                 payload = json.load(sys.stdin)
                 if not isinstance(payload, dict):
@@ -950,7 +814,7 @@ def main(argv=None):
                 if args.interface_action == "ack":
                     # Identity comes from the calling Orch, never adapter JSON.
                     payload['orch_id'] = os.environ.get("ORCHD_ORCH_ID") or None
-                result = channel_service.legacy_interface(con, args.interface_action, runtime=Runtime(), payload=payload)
+                result = legacy_guard.legacy_interface(con, args.interface_action, runtime=Runtime(), payload=payload)
             print(json.dumps(result, ensure_ascii=False))
             return 0
         except (ValueError, TypeError, OSError, sqlite3.Error) as error:
@@ -1138,24 +1002,6 @@ def main(argv=None):
             return entry_ops.run(args.op_id)
         except ValueError as error:
             print(f"orchd _entry-op: {error}", file=sys.stderr)
-            return 1
-    if args.cmd == "channels":
-        import sqlite3
-        if args.channel_action != "layout":
-            from orchd.channels import cli as channel_cli
-            return channel_cli.run(args)
-        from orchd import channel_layout
-        try:
-            if args.layout_action == "plan":
-                result = channel_layout.plan(legacy_manifest=args.legacy_manifest)
-            elif args.layout_action == "apply":
-                result = channel_layout.apply(legacy_manifest=args.legacy_manifest)
-            else:
-                result = channel_layout.rollback(args.migration, apply=args.apply)
-            print(json.dumps(result, ensure_ascii=False, indent=1))
-            return 1 if result.get("conflicts") else 0
-        except (ValueError, OSError, sqlite3.Error) as error:
-            print(f"channel layout: {error}", file=sys.stderr)
             return 1
     if args.cmd == "install":
         import subprocess

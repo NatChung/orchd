@@ -42,7 +42,6 @@ for key, path in {
     "ORCHD_CONFIG_FILE": root / "config" / "init.toml",
     "ORCHD_ORCH_HOME": root / "home",
     "ORCHD_INTERFACE_HOME": root / "desktop-e2e-interface",
-    "ORCHD_CHANNEL_HOME": root / "channel",
     "ORCHD_PROJECTS": root / "projects",
     "ORCHD_EXECUTABLE": Path(__file__).resolve(),
     "CLAUDE_CONFIG_DIR": root / "claude",

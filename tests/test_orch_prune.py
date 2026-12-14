@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import Mock
 
 from orchd import intake, orch_prune, store
-from orchd.channels import repository
 
 
 class PruneTest(unittest.TestCase):
@@ -15,7 +14,7 @@ class PruneTest(unittest.TestCase):
         self.path = Path(folder.name).resolve() / "orchd.db"
         self.manifest = self.path.with_name("manifest.toml")
         self.manifest.write_text("slack_configs=[]\nline_configs=[]\n", encoding="utf-8")
-        self.con = repository.connect(self.path)
+        self.con = store.connect(self.path)
         self.addCleanup(self.con.close)
         self.rt = Mock()
         self.jobs = {}
@@ -35,7 +34,7 @@ class PruneTest(unittest.TestCase):
         self.jobs[name] = {"pid": len(self.jobs) + 1, "sessionId": name, "status": status}
 
     def test_stop_only_unbound_idle_owner_and_preserve_registry(self):
-        for name in ("desktop-owner", "channel-owner", "listener-owner", "unbound"):
+        for name in ("desktop-owner", "channel-owner", "delivery-owner", "listener-owner", "unbound"):
             self.owner(name)
         self.owner("busy", "busy")
         self.owner("pending")
@@ -49,23 +48,23 @@ class PruneTest(unittest.TestCase):
             "INSERT INTO interfaces(id,name,orch_id,token_hash,expires_at,idle_seconds,disabled) "
             "VALUES('listener','synthetic-listener','listener-owner','hash',1,5,0)"
         )
-        self.con.execute(
-            "INSERT INTO channel_sources(id,host_id,provider,account_ref,adapter_id,enabled,manifest_hash,created_at) "
-            "VALUES('source','host','line','account','line',0,'hash','now')"
-        )
-        self.con.execute(
-            "INSERT INTO channel_routes(id,version,scope_key,source_id,conversation_ref,owner_orch,mode,"
-            "authority_epoch,effective_at,manifest_hash) "
-            "VALUES('route',1,'scope','source','conversation','channel-owner','receive_only',1,'now','hash')"
-        )
+        # Pre-upgrade databases may retain active native routes or pending deliveries.
+        self.con.executescript("""
+            CREATE TABLE channel_routes(id TEXT, version INTEGER, owner_orch TEXT, active INTEGER);
+            CREATE TABLE channel_deliveries(route_id TEXT, route_version INTEGER, state TEXT);
+            INSERT INTO channel_routes VALUES('route',1,'channel-owner',1),('retired',1,'delivery-owner',0);
+            INSERT INTO channel_deliveries VALUES('retired',1,'uncertain');
+        """)
         rows = {row["orch_id"]: row for row in orch_prune.run(self.con, self.rt)}
+        self.assertIn("channel_binding", rows["channel-owner"]["reasons"])
+        self.assertIn("pending_channel_delivery", rows["delivery-owner"]["reasons"])
         self.assertEqual(rows["unbound"]["status"], "eligible")
         self.rt.stop_worker.assert_not_called()
         with self.assertRaisesRegex(ValueError, "cleanup apply requires --routing-config"):
             orch_prune.run(self.con, self.rt, apply=True)
         with self.assertRaisesRegex(ValueError, "cleanup apply requires --routing-config"):
             orch_prune.run(self.con, self.rt, "unbound", apply=True)
-        for name in ("desktop-owner", "channel-owner", "listener-owner", "busy", "pending"):
+        for name in ("desktop-owner", "channel-owner", "delivery-owner", "listener-owner", "busy", "pending"):
             result, = orch_prune.run(self.con, self.rt, name, apply=True, routing_config=self.manifest)
             self.assertEqual(result["status"], "retained", result)
         result, = orch_prune.run(self.con, self.rt, "unbound", apply=True, routing_config=self.manifest)

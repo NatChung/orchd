@@ -48,7 +48,7 @@ orchd instance apply /path/to/example-orch --commit "$SOURCE_SHA" \
 
 Check the reported changes before apply. The commands do not start an Orch, grant provider trust, configure a channel, or authorize product work. Keep the apply receipt and its source commit. For an existing instance, follow the [drift and receipt checks](instances.md#preserve-edits-and-detect-drift).
 
-Supply the complete profile environment to every caller, including supervisors and MCP launch configuration. Derive `ORCHD_ROOT`, `ORCHD_HOME`, `ORCHD_CONFIG_DIR`, `ORCHD_CONFIG_FILE`, the Orch, interface, and channel homes, `ORCHD_PROJECTS`, and `ORCHD_EXECUTABLE` from that instance. An omitted value can inherit another profile from a shared background process. A different current directory alone does not select a database.
+Supply the complete profile environment to every caller, including supervisors and MCP launch configuration. Derive `ORCHD_ROOT`, `ORCHD_HOME`, `ORCHD_CONFIG_DIR`, `ORCHD_CONFIG_FILE`, the Orch and interface homes, `ORCHD_PROJECTS`, and `ORCHD_EXECUTABLE` from that instance. An omitted value can inherit another profile from a shared background process. A different current directory alone does not select a database.
 
 Use the [basic startup procedure](../README.md#basic-use) in that explicit profile after its trust and authentication prerequisites are satisfied. Check the actual MCP process and a harmless request through the intended interface. CLI inventory alone does not prove that an existing MCP process uses the same profile. Do not start or rebind an existing instance merely to inspect it.
 
@@ -66,7 +66,7 @@ For automatic sequences, declare [committed run templates](workflow-run-template
 
 ## Keep channel routing and startup separate
 
-Configure channels in the adapter that owns their credentials and transports. See the [channel model](channels.md) and [rollout procedure](channels-rollout.md). A workflow binding selects workflow instructions for dispatch. It does not route Slack, email, or another channel to that instance.
+Configure channels in the adapter that owns their credentials and transports. See the [external listener guide](external-listeners.md). A workflow binding selects workflow instructions for dispatch. It does not route Slack, email, or another channel to that instance.
 
 Test each intended route and a route that must stay on the original backend. Use unique probe interfaces, isolated local state, and a local transport capture before authorizing an external send. Verify actual submit, model reply, fetch, acknowledgement, and cleanup. Do not fetch or acknowledge existing production requests as a probe.
 

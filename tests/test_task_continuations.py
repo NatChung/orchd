@@ -40,6 +40,22 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(self.con.execute('select count(*) from tasks').fetchone()[0], 0)
         self.assertEqual(self.rt.sent, [])
 
+    def test_origin_must_be_a_numeric_interface_request(self):
+        self.policy()
+        with self.assertRaisesRegex(ValueError, 'authenticated interface request ID'):
+            self.dispatch(origin_request_id='cm_legacy', dispatch_key='author')
+        self.assertEqual(self.con.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 0)
+        self.assertEqual(self.rt.sent, [])
+
+    def test_migrated_interface_request_cannot_authorize_dispatch(self):
+        self.policy()
+        self.con.execute('CREATE TABLE channel_legacy_refs(system TEXT, old_id TEXT, new_kind TEXT)')
+        self.con.execute("INSERT INTO channel_legacy_refs VALUES('interface',?,'message')", (str(self.request),))
+        with self.assertRaisesRegex(PermissionError, 'restricted legacy request'):
+            self.dispatch(origin_request_id=self.request, dispatch_key='author')
+        self.assertEqual(self.con.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 0)
+        self.assertEqual(self.rt.sent, [])
+
     def test_origin_dispatch_replay_and_foreign_request(self):
         from orchd import task_origins
         self.policy()

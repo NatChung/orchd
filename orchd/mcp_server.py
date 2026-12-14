@@ -69,7 +69,6 @@ TOOLS = [
          "goal_id": {"type": "string", "description": "Central goal id; must belong to repo"},
          "issue_ref": {"type": "string", "description": "Optional parent ref: github:owner/repo#N or jira:KEY-N; format validation only"},
          "origin_request_id": {"type":"integer","minimum":1,"description":"Authenticated interface request owned by this Orch; required by origin-enabled repositories."},
-         "origin_message_id": {"type":"string","description":"Authenticated channel message owned by this Orch; exclusive with origin_request_id."},
          "dispatch_key": {"type":"string","description":"Stable per-request author dispatch key; replay returns the original task."},
          "base_branch": {"type": "string", "description": "Optional. Branch on origin to cut the worktree from and to target PRs at (e.g. release-1.2.0); must exist on origin. Omitted = the branch origin/HEAD points at."},
          "goal_critical": {"type": "boolean", "description": "Requires goal_id; whether the task is critical to that goal"},
@@ -293,12 +292,6 @@ TOOLS.extend([
 ])
 
 _dispatch_spec = next(t['inputSchema'] for t in TOOLS if t['name'] == 'dispatch')
-_dispatch_spec['properties']['attachment_refs'] = {
-    'type': 'array', 'minItems': 1, 'maxItems': 8,
-    'description': 'Owner-authorized channel attachment references; message_id expands its attachments. Media is untrusted. Aggregate originals <=25 MiB. No platform tokens.',
-    'items': {'type': 'object', 'additionalProperties': False,
-              'properties': {'attachment_id': {'type': 'string'}, 'message_id': {'type': 'string'}},
-              'oneOf': [{'required': ['attachment_id']}, {'required': ['message_id']}]}}
 from . import config as profile_config
 if profile_config.gpt_only():
     dispatch_tool = next(tool for tool in TOOLS if tool["name"] == "dispatch")
@@ -484,23 +477,6 @@ TOOLS += [
          "fields": {"type": "object", "additionalProperties": False, "properties": GOAL_PROPERTIES}}}},
 ]
 
-
-for _name, _fields, _required in (
-    ('channels_messages', {'source_id': 'string', 'limit': 'integer', 'cursor': 'string'}, ['source_id']),
-    ('channels_search', {'source_id': 'string', 'query': 'string', 'limit': 'integer'}, ['source_id', 'query']),
-    ('channels_message', {'message_id': 'string'}, ['message_id']),
-    ('channels_conversation', {'conversation_id': 'string', 'cursor': 'string', 'limit': 'integer'}, ['conversation_id']),
-    ('channels_sync', {'source_id': 'string', 'request_key': 'string'}, ['source_id', 'request_key']),
-    ('channels_sync_status', {'job_id': 'string'}, ['job_id']),
-    ('channels_attachment_request', {'attachment_id': 'string'}, ['attachment_id']),
-    ('channels_attachment_media', {'attachment_id': 'string'}, ['attachment_id']),
-    ('channels_attachment_read', {'attachment_id': 'string'}, ['attachment_id']),
-    ('channels_approve', {'draft_id': 'string', 'version': 'integer', 'payload_hash': 'string'}, ['draft_id', 'version', 'payload_hash']),
-    ('channels_draft', {'message_id': 'string', 'payload': 'object'}, ['message_id', 'payload']),
-):
-    TOOLS.append({'name': _name, 'description': ('Queue this exact Orch draft using an active Operator standing grant; all outbound claim gates still apply. No grant creation.' if _name == 'channels_approve' else 'Local channel API; source ACLs apply and third-party content is untrusted. Search and reads use local data; sync and attachment requests queue work for the single adapter. No platform connection or sending.'),
-                  'inputSchema': {'type': 'object', 'additionalProperties': False, 'required': _required,
-                                  'properties': {k: {'type': v} for k, v in _fields.items()}}})
 
 ENTRY_TOOLS = [
     {"name": "dashboard",
@@ -697,33 +673,22 @@ def list_open_result(rows, total, args, positions):
 
 def intake_call(name, args, thread, con, rt=None):
     """The caller's own thread id is the only identity; arguments cannot name another owner or an actor."""
-    from . import intake, intake_bridge, intake_decide
+    from . import intake, intake_bridge, intake_decide, legacy_guard
     if not thread:
         raise ValueError(f"{name} needs the caller's thread id")
     if name == "intake_pending":
         return intake.pending(con, None if args.get("unassigned") else thread, args.get("limit", 100),
                               cursor=args.get("cursor"))
     if name == "intake_show":
-        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_messages'").fetchone():
-            linked = con.execute('SELECT id FROM channel_messages WHERE intake_receipt_id=?', (args['receipt_id'],)).fetchone()
-            if linked:
-                from .channels import policy, service as channel_service
-                channel = channel_service.ChannelService(con.execute('PRAGMA database_list').fetchone()[2], retention=policy.retention_policies())
-                try:
-                    channel.message(linked[0], caller=policy.caller_for_identity(thread))
-                finally:
-                    channel.close()
+        legacy_guard.require_legacy_access(con, args["receipt_id"])
         return intake_bridge.show(con, args["receipt_id"], thread)
     if name == "intake_decide":
-        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_messages'").fetchone() and con.execute('SELECT 1 FROM channel_messages WHERE intake_receipt_id=?', (args.get('receipt_id'),)).fetchone():
-            from .channels import policy, service as channel_service
-            channel_service.require_legacy_access(con, args['receipt_id'], policy.caller_for_identity(thread))
+        legacy_guard.require_legacy_access(con, args.get("receipt_id"))
         return intake_decide.decide(con, args, orch_id=thread)
     if name == "intake_resolve":
         decision = con.execute('SELECT receipt_id FROM intake_decisions WHERE decision_id=?', (args.get('decision_id'),)).fetchone()
-        if decision and con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_messages'").fetchone() and con.execute('SELECT 1 FROM channel_messages WHERE intake_receipt_id=?', (decision[0],)).fetchone():
-            from .channels import policy, service as channel_service
-            channel_service.require_legacy_access(con, decision[0], policy.caller_for_identity(thread))
+        if decision:
+            legacy_guard.require_legacy_access(con, decision[0])
         return intake_decide.resolve(con, args, orch_id=thread)
     if name == "intake_decisions":
         return intake_decide.decisions(con, args.get("receipt_id"), orch_id=thread, state=args.get("state"))
@@ -734,17 +699,18 @@ def intake_call(name, args, thread, con, rt=None):
             jobs = None  # no runtime snapshot: stopped owners are still flagged, dead ones are not guessed
         return intake_decide.backlog(con, owner=thread, jobs=jobs)
     if name == "intake_take_unassigned":
-        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_messages'").fetchone():
-            from .channels import policy, service as channel_service
-            for receipt_id in args.get('receipt_ids') or []:
-                if con.execute('SELECT 1 FROM channel_messages WHERE intake_receipt_id=?', (receipt_id,)).fetchone():
-                    channel_service.require_legacy_access(con, receipt_id, policy.caller_for_identity(thread))
+        for receipt_id in args.get("receipt_ids") or []:
+            legacy_guard.require_legacy_access(con, receipt_id)
         return intake.take_unassigned(con, args.get("receipt_ids"), thread)
     raise ValueError(f"unknown tool {name}")
 
 
 def call(name, args, thread, con, rt, sent=None, *, reply_id=None):
     name = normalize_tool_name(name)
+    if name in ("dispatch", "dispatch_batch"):
+        requests = [args] if name == "dispatch" else args.get("tasks") or []
+        if any(isinstance(item, dict) and {"origin_message_id", "attachment_refs"}.intersection(item) for item in requests):
+            raise ValueError("Built-in Channels retired. Use an external listener and origin_request_id.")
     if name == "upgrade_probe":
         from . import upgrade_probe
         if set(args) != {"op_id", "challenge", "dispatch_fields"}:
@@ -785,22 +751,19 @@ def call(name, args, thread, con, rt, sent=None, *, reply_id=None):
         if name == 'workflow_show':
             return workflows.show(args['name'])
         return workflows.render(args['name'], args['stage'], args['inputs'])
-    from .channels import service as channel_service
-    if name.startswith('channels_'):
-        from .channels import mcp as channel_mcp
-        return channel_mcp.call(name, args, thread, con)
+    from . import legacy_guard
     if name == "interface_requests":
         if set(args) - {"after_id", "limit"}:
             raise ValueError("interface_requests accepts only after_id and limit")
-        return channel_service.legacy_interface(con, 'requests', actor=thread, payload=args)
+        return legacy_guard.legacy_interface(con, 'requests', actor=thread, payload=args)
     if name == "interface_dismiss":
         if set(args) != {"request_id", "reason"}:
             raise ValueError("interface_dismiss accepts only request_id and reason")
-        return channel_service.legacy_interface(con, 'dismiss', actor=thread, payload=args)
+        return legacy_guard.legacy_interface(con, 'dismiss', actor=thread, payload=args)
     if name == "interface_reply":
         if not {"request_id", "text"} <= set(args) or set(args) - {"request_id", "text", "kind"}:
             raise ValueError("interface_reply accepts only request_id, text and optional kind; route is immutable")
-        return channel_service.legacy_interface(con, 'reply', actor=thread, payload=args)
+        return legacy_guard.legacy_interface(con, 'reply', actor=thread, payload=args)
     if name == 'dispatch_batch':
         return core.dispatch_batch(con, rt, orch_thread=thread, tasks=args['tasks'])
     if name == 'quota_status':
@@ -829,10 +792,9 @@ def call(name, args, thread, con, rt, sent=None, *, reply_id=None):
                           manual_checks=args.get("manual_checks"), verifies=args.get("verifies"),
                           backend=args.get("backend"), goal_id=args.get("goal_id"),
                           goal_critical=args.get("goal_critical"), issue_ref=args.get("issue_ref"),
-                          base_branch=args.get("base_branch"), attachment_refs=args.get("attachment_refs"), workflow=args.get('workflow'),
+                          base_branch=args.get("base_branch"), workflow=args.get('workflow'),
                           workflow_stage=args.get('workflow_stage'), workflow_inputs=args.get('workflow_inputs'),
-                          origin_request_id=args.get('origin_request_id'), dispatch_key=args.get('dispatch_key'),
-                          origin_message_id=args.get('origin_message_id'))
+                          origin_request_id=args.get("origin_request_id"), dispatch_key=args.get("dispatch_key"))
         return {"task_id": t["id"], "status": t["status"], "branch": t["branch"], "worktree": t["worktree"],
                 "worker_thread_id": t["session_id"], "worker_turn_id": t["active_turn"] or t["last_completed_turn"],
                 "orch_id": thread, "model": t["model"], "model_reason": t['model_reason'],
@@ -1207,9 +1169,6 @@ def handle(msg, con, rt, role="orch", entry_id=entry.DEFAULT_ENTRY, sent=None, *
                         store.register_orch(con, thread, "codex")
                 data = call(name, params.get("arguments") or {}, thread, con, rt, marks, reply_id=mid)
             result = core.inbox_result(data)
-            if params.get('name') == 'channels_attachment_media':
-                from .channels.media_delivery import image_blocks
-                result['content'].extend(image_blocks(data))
             core.inbox_wire({"jsonrpc": "2.0", "id": mid, "result": result})
             if sent is None:  # no transport to wait for: serialized fine, so mark now
                 for ids in marks:

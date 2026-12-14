@@ -11,17 +11,12 @@ import sys
 from pathlib import Path
 
 PROFILE_PATH_VARS = ("ORCHD_HOME", "ORCHD_ROOT", "ORCHD_CONFIG_DIR", "ORCHD_CONFIG_FILE", "ORCHD_ORCH_HOME",
-                     "ORCHD_INTERFACE_HOME", "ORCHD_CHANNEL_HOME", "ORCHD_EXECUTABLE")
+                     "ORCHD_INTERFACE_HOME", "ORCHD_EXECUTABLE")
 
 
 def root(home=None, env=None):
     env = os.environ if env is None else env
     return Path(env.get("ORCHD_ROOT") or Path(home or Path.home()) / "orch")
-
-
-def channel_home(home=None, env=None):
-    env = os.environ if env is None else env
-    return Path(env.get("ORCHD_CHANNEL_HOME") or root(home, env) / "channel")
 
 
 def orch_home(home=None, env=None):

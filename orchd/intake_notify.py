@@ -7,7 +7,7 @@ does). Wake text names counts and receipt ids, never the third-party text.
 """
 import time
 
-from . import store
+from . import legacy_guard, store
 
 URGENT = "urgent"
 NORMAL = "normal"
@@ -62,7 +62,7 @@ def sweep(con, *, now=None):
         missing = con.execute(
             "SELECT e.receipt_id,e.owner_orch FROM intake_events e WHERE e.state='received' AND e.owner_orch IS NOT NULL "
             "AND NOT EXISTS (SELECT 1 FROM intake_notifications n WHERE n.receipt_id=e.receipt_id "
-            "AND n.owner_orch=e.owner_orch AND n.state!='withdrawn')").fetchall()
+            "AND n.owner_orch=e.owner_orch AND n.state!='withdrawn')" + legacy_guard.visible_events(con, "e")).fetchall()
         for row in missing:
             enqueue(con, row["receipt_id"], row["owner_orch"], _latest_urgency(con, row["receipt_id"]),
                     now=now, window=0.0)
@@ -109,6 +109,7 @@ def deliver_due(con, rt, *, now=None, only_urgent=False, owner=None):
     now = time.time() if now is None else now
     sweep(con, now=now)
     where, params = "state IN ('pending','failed') AND due_at<=?", [now]
+    where += legacy_guard.visible_events(con, "intake_notifications")
     if only_urgent:
         where += " AND urgency='urgent'"
     if owner is not None:
@@ -126,7 +127,7 @@ def deliver_due(con, rt, *, now=None, only_urgent=False, owner=None):
             rows = con.execute("SELECT n.id,n.receipt_id,n.urgency,n.attempts FROM intake_notifications n "
                                "JOIN intake_events e ON e.receipt_id=n.receipt_id AND e.owner_orch=n.owner_orch "
                                "WHERE n.owner_orch=? AND n.state IN ('pending','failed') AND e.state='received' "
-                               "ORDER BY n.id", (name,)).fetchall()
+                               + legacy_guard.visible_events(con, "e") + "ORDER BY n.id", (name,)).fetchall()
             if not rows:
                 continue
             text = wake_text(len(rows), sum(r["urgency"] == URGENT for r in rows), [r["receipt_id"] for r in rows])

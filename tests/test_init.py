@@ -340,30 +340,32 @@ class InitTest(unittest.TestCase):
         self.assertEqual(paths.orch_home(self.home, {"ORCHD_ORCH_HOME": "/y"}), Path("/y"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-class ChannelInstallTest(unittest.TestCase):
-    def test_install_dry_run_is_write_free_and_install_creates_disabled_layout(self):
+class InstallTest(unittest.TestCase):
+    def test_install_dry_run_is_write_free_and_install_only_creates_homes(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             env = {"ORCHD_ROOT": str(home / "root"), "ORCHD_HOME": str(home / "state")}
             preview = bootstrap.install(TrustRuntime(), home=home, env=env, trust=False, dry_run=True, orchd_bin="synthetic")
-            self.assertEqual(preview["layout_version"], 1)
+            self.assertTrue(preview["dry_run"])
+            self.assertIn(str(home / "root/home/AGENTS.md"), preview["files"])
             self.assertEqual(list(home.iterdir()), [])
             result = bootstrap.install(TrustRuntime(), home=home, env=env, trust=False, orchd_bin="synthetic")
-            self.assertEqual(result["layout_version"], 1)
-            self.assertTrue((home / "root/channel/email/config.toml").is_file())
+            self.assertNotIn("channel_layout", result)
+            self.assertTrue((home / "root/home/AGENTS.md").is_file())
+            self.assertFalse((home / "root/channel").exists())
             self.assertFalse((home / ".codex/config.toml").exists())
 
-    def test_install_conflict_does_not_provision_homes(self):
+    def test_install_leaves_existing_channel_files_alone(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             env = {"ORCHD_ROOT": str(home / "root"), "ORCHD_HOME": str(home / "state")}
             conflict = home / "root/channel/email/config.toml"
             conflict.parent.mkdir(parents=True)
             conflict.write_text("user content", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                bootstrap.install(TrustRuntime(), home=home, env=env, trust=False, orchd_bin="synthetic")
-            self.assertFalse((home / "root/home").exists())
+            bootstrap.install(TrustRuntime(), home=home, env=env, trust=False, orchd_bin="synthetic")
+            self.assertTrue((home / "root/home").exists())
             self.assertEqual(conflict.read_text(encoding="utf-8"), "user content")
+
+
+if __name__ == "__main__":
+    unittest.main()

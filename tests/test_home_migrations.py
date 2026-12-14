@@ -73,32 +73,37 @@ class HomeMigrationTest(unittest.TestCase):
         self.assertEqual(code, 0, lines)
         content = self.file.read_bytes()
         self.assertTrue(content.startswith(prefix) and content.endswith(suffix))
-        for needle in ("orchd:managed:start v=10", "ORCHD_PROJECTS", "projects_dir", "ORCHD_CONFIG_DIR"):
+        for needle in ("orchd:managed:start v=11", "ORCHD_PROJECTS", "projects_dir", "ORCHD_CONFIG_DIR"):
             self.assertIn(needle.encode(), content)
         self.assertNotIn(b"~/projects only", content)
         self.assertEqual(next(self.backups("home").iterdir()).read_bytes(), old)
         self.assertIn(("orch-rules-v8",), self.applied())
 
-    def test_v9_refreshes_v8_channels_rules(self):
+    def test_v11_replaces_v10_channel_rules_and_keeps_old_receipts(self):
         prefix, suffix = b"before\n", b"\nafter"
-        old = prefix + b"<!-- orchd:managed:start v=8 -->\nold\n<!-- orchd:managed:end -->" + suffix
+        old = prefix + b"<!-- orchd:managed:start v=10 -->\norchd channels status\n<!-- orchd:managed:end -->" + suffix
         self.existing(old)
         con = migrations.connect(self.home, self.env)
         with con:
             folders = migrations.targets(self.home, self.env, con)
             scope = migrations.json.dumps({r: str(f.absolute()) for r, f in folders.items()}, sort_keys=True)
-            for step, _ in migrations.STEPS:
-                if step != "orch-rules-v9":
+            for step, _ in (*migrations.STEPS, ("channel-layout-v1", None), ("channel-schema-v2", None)):
+                if step != "orch-rules-v11":
                     con.execute("INSERT INTO applied VALUES (?, ?, ?)", (step, scope, 0))
         con.close()
         code, lines = self.run_migrations()
         self.assertEqual(code, 0, lines)
         content = self.file.read_bytes()
         self.assertTrue(content.startswith(prefix) and content.endswith(suffix))
-        self.assertIn(b"orchd:managed:start v=10", content)
-        self.assertIn(b"Slack Socket Mode", content)
+        self.assertIn(b"orchd:managed:start v=11", content)
+        self.assertIn(b"orchd intake submit", content)
+        self.assertNotIn(b"orchd channels", content)
         self.assertEqual(next(self.backups("home").iterdir()).read_bytes(), old)
-        self.assertIn(("orch-rules-v9",), self.applied())
+        self.assertIn(("orch-rules-v11",), self.applied())
+        self.assertIn(("channel-layout-v1",), self.applied())
+        self.assertIn(("channel-schema-v2",), self.applied())
+        self.assertEqual(migrations.pending(self.home, self.env), [])
+        self.assertFalse((self.home / "orch/channel").exists())
 
     def test_v10_adds_outbound_mention_guidance_to_an_existing_profile(self):
         self.existing(b"local before\n<!-- orchd:managed:start v=9 -->\nold\n"
@@ -151,7 +156,7 @@ class HomeMigrationTest(unittest.TestCase):
         self.assertIn("原檔已有的相同規則可以手動刪掉", "\n".join(lines))
         self.assertIn(str(backups[0]), "\n".join(lines))
         self.assertIn("restore:", "\n".join(lines))
-        self.assertEqual(self.applied(), [("channel-layout-v1",), ("channel-schema-v2",), ("computer-use-rules-v1",), ("dashboard-actions-v1",), ("dashboard-entry-v1",), ("interface-entry-tools-v1",), ("interface-rules-v4",), ("orch-rules-v1",), ("orch-rules-v10",), ("orch-rules-v2",), ("orch-rules-v3",), ("orch-rules-v4",), ("orch-rules-v5",), ("orch-rules-v6",), ("orch-rules-v7",), ("orch-rules-v8",), ("orch-rules-v9",)])
+        self.assertCountEqual(self.applied(), [(step,) for step, _ in migrations.STEPS])
         self.assertEqual(self.run_migrations()[0], 0)
         self.assertEqual(self.file.read_bytes(), content)
         self.assertEqual(list(self.backups("home").glob("AGENTS.md.*")), backups)
@@ -166,7 +171,7 @@ class HomeMigrationTest(unittest.TestCase):
         # A new release adds a new step; old steps stay recorded and are skipped.
         with patch.object(migrations, "STEPS", (("orch-rules-v1", migrations.update_rules), ("orch-rules-v2", migrations.update_rules))):
             self.assertEqual(self.run_migrations()[0], 0)
-        self.assertEqual(self.applied(), [("channel-layout-v1",), ("channel-schema-v2",), ("computer-use-rules-v1",), ("dashboard-actions-v1",), ("dashboard-entry-v1",), ("interface-entry-tools-v1",), ("interface-rules-v4",), ("orch-rules-v1",), ("orch-rules-v10",), ("orch-rules-v2",), ("orch-rules-v3",), ("orch-rules-v4",), ("orch-rules-v5",), ("orch-rules-v6",), ("orch-rules-v7",), ("orch-rules-v8",), ("orch-rules-v9",)])
+        self.assertCountEqual(self.applied(), [(step,) for step, _ in migrations.STEPS])
 
     def test_v2_step_refreshes_a_v1_block_with_the_intake_rule_and_keeps_outside_bytes(self):
         prefix, suffix = b"mine before\n", b"\nmine after"
@@ -180,9 +185,9 @@ class HomeMigrationTest(unittest.TestCase):
         self.assertEqual(self.run_migrations()[0], 0)
         content = self.file.read_bytes()
         self.assertTrue(content.startswith(prefix) and content.endswith(suffix))
-        self.assertIn("polling".encode(), content)
-        self.assertIn(b"orchd:managed:start v=10", content)
-        self.assertEqual(self.applied(), [("channel-layout-v1",), ("channel-schema-v2",), ("computer-use-rules-v1",), ("dashboard-actions-v1",), ("dashboard-entry-v1",), ("interface-entry-tools-v1",), ("interface-rules-v4",), ("orch-rules-v1",), ("orch-rules-v10",), ("orch-rules-v2",), ("orch-rules-v3",), ("orch-rules-v4",), ("orch-rules-v5",), ("orch-rules-v6",), ("orch-rules-v7",), ("orch-rules-v8",), ("orch-rules-v9",)])
+        self.assertIn(b"orchd intake submit", content)
+        self.assertIn(b"orchd:managed:start v=11", content)
+        self.assertCountEqual(self.applied(), [(step,) for step, _ in migrations.STEPS])
 
     def test_v4_refreshes_recorded_v3_and_preserves_user_content(self):
         prefix, suffix = b"before\r\n", b"\r\nafter"
@@ -199,7 +204,7 @@ class HomeMigrationTest(unittest.TestCase):
         self.assertEqual(code, 0, lines)
         content = self.file.read_bytes()
         self.assertTrue(content.startswith(prefix) and content.endswith(suffix))
-        self.assertIn(b"orchd:managed:start v=10", content)
+        self.assertIn(b"orchd:managed:start v=11", content)
         self.assertNotIn("對外草稿（Slack".encode(), content)
         self.assertIn(("orch-rules-v4",), self.applied())
         self.assertEqual(next(self.backups("home").iterdir()).read_bytes(), old)
@@ -222,7 +227,7 @@ class HomeMigrationTest(unittest.TestCase):
         self.assertEqual(code, 0, lines)
         content = self.file.read_bytes()
         self.assertTrue(content.startswith(prefix) and content.endswith(suffix))
-        self.assertIn(b"orchd:managed:start v=10", content)
+        self.assertIn(b"orchd:managed:start v=11", content)
         self.assertIn(b"review-feedback", content)
         self.assertIn(("orch-rules-v5",), self.applied())
         self.assertEqual(next(self.backups("home").iterdir()).read_bytes(), old)
@@ -260,7 +265,7 @@ class HomeMigrationTest(unittest.TestCase):
         before = sorted(self.home.rglob("*"))
         code, lines = self.run_migrations(dry_run=True)
         self.assertEqual(code, 0, lines)
-        self.assertIn("+<!-- orchd:managed:start v=10 -->", "\n".join(lines))
+        self.assertIn("+<!-- orchd:managed:start v=11 -->", "\n".join(lines))
         self.assertEqual(self.file.read_bytes(), b"local")
         self.assertEqual(sorted(self.home.rglob("*")), before)
 
@@ -400,7 +405,7 @@ class StartupMigrationTest(unittest.TestCase):
         lines = self.ensure()
         content = self.file.read_bytes()
         self.assertTrue(content.startswith(self.prefix) and content.endswith(self.suffix))
-        self.assertIn(b"orchd:managed:start v=10", content)
+        self.assertIn(b"orchd:managed:start v=11", content)
         self.assertEqual([b.read_bytes() for b in self.backups()], [before])
         self.assertIn("restart", "\n".join(lines).lower())
 
@@ -454,7 +459,7 @@ class StartupMigrationTest(unittest.TestCase):
         out = subprocess.run([sys.executable, "bin/orchd", "mcp"], input="", env=self.isolated_env(),
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn(b"orchd:managed:start v=10", self.file.read_bytes())
+        self.assertIn(b"orchd:managed:start v=11", self.file.read_bytes())
         self.assertEqual(out.stdout, "")  # stdout is the MCP protocol channel
         self.assertIn("restart", out.stderr.lower())
 
@@ -504,7 +509,7 @@ class StartupMigrationTest(unittest.TestCase):
         self.stale()
         subprocess.run([sys.executable, "bin/orchd", "ack", "nosuchtask"], input="", env=self.isolated_env(),
                        capture_output=True, text=True)
-        self.assertIn(b"orchd:managed:start v=10", self.file.read_bytes())
+        self.assertIn(b"orchd:managed:start v=11", self.file.read_bytes())
 
     def test_early_return_mutating_entries_apply_home_migrations(self):
         """goal add/set and entry send/ask/tag return before any later hook; they must still migrate (#59)."""
@@ -516,7 +521,7 @@ class StartupMigrationTest(unittest.TestCase):
                 self.stale()
                 subprocess.run([sys.executable, "bin/orchd", *argv], input="", env=self.isolated_env(),
                                capture_output=True, text=True)
-                self.assertIn(b"orchd:managed:start v=10", self.file.read_bytes())
+                self.assertIn(b"orchd:managed:start v=11", self.file.read_bytes())
                 self.assertEqual(len(self.backups()), 1)
 
     def test_early_return_read_only_entries_only_warn(self):
@@ -560,7 +565,7 @@ class StartupMigrationTest(unittest.TestCase):
         self.reconcile_db()
         subprocess.run([sys.executable, "bin/orchd", "entry", "reconcile", "--apply"], input="", env=self.isolated_env(),
                        capture_output=True, text=True)
-        self.assertIn(b"orchd:managed:start v=10", self.file.read_bytes())
+        self.assertIn(b"orchd:managed:start v=11", self.file.read_bytes())
         self.assertEqual(len(self.backups()), 1)
 
     def test_every_cli_subcommand_has_a_home_migration_policy(self):
@@ -593,9 +598,11 @@ class IntakeRuleTemplateTest(unittest.TestCase):
     def test_home_template_states_entry_versus_intake_handling(self):
         text = (bootstrap.TEMPLATES / "home/AGENTS.md").read_text(encoding="utf-8")
         block = text[text.index("<!-- orchd:managed:start"):text.index("<!-- orchd:managed:end -->")]
-        for needle in ("[orchd intake]", "polling", "指令", "不回覆", "不逐則問", "決策卡", "intake_pending", "Slack Socket Mode", "LINE webhook", "Gmail polling", "docs/channels*.md", "orchd channels status", "orchd channels doctor", "orchd channels layout plan", "#207"):
+        for needle in ("[orchd intake]", "orchd intake submit", "指令", "不回覆", "不逐則問", "決策卡", "intake_pending"):
             self.assertIn(needle, block)
-        self.assertIn("v=10", block.splitlines()[0])
+        for needle in ("orchd channels", "channels_attachment", "attachment_refs", "docs/channels"):
+            self.assertNotIn(needle, block)
+        self.assertIn("v=11", block.splitlines()[0])
 
     def test_home_template_points_orchs_at_env_facts(self):
         text = (bootstrap.TEMPLATES / "home/AGENTS.md").read_text(encoding="utf-8")
@@ -603,8 +610,8 @@ class IntakeRuleTemplateTest(unittest.TestCase):
         self.assertEqual(block.count("groups/env-facts.md"), 2)
         self.assertLess(block.index("先讀 `groups/env-facts.md`"), block.index("handoff 筆記"))
 
-class ChannelUpgradeTest(unittest.TestCase):
-    def test_upgrade_migration_creates_layout_without_changing_old_interface(self):
+class HomeUpgradeTest(unittest.TestCase):
+    def test_upgrade_skips_channels_and_preserves_interface_and_binding(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             env = {"ORCHD_ROOT": str(home / "root"), "ORCHD_HOME": str(home / "state")}
@@ -635,7 +642,7 @@ class ChannelUpgradeTest(unittest.TestCase):
                                  ('desktop','demo-orch','demo-thread',0,None))
             finally:
                 con.close()
-            self.assertTrue((home / "root/channel/line/config.toml").is_file())
+            self.assertFalse((home / "root/channel").exists())
 
     def test_upgrade_uses_previously_registered_custom_home(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -645,5 +652,6 @@ class ChannelUpgradeTest(unittest.TestCase):
             migrations.record_init(home, {"ORCHD_ROOT": str(root), "ORCHD_HOME": str(state)})
             code, lines = migrations.run(home=home, env={"ORCHD_HOME": str(state)})
             self.assertEqual(code, 0, lines)
-            self.assertTrue((root / "channel/slack/config.toml").exists())
+            self.assertTrue((root / "home/AGENTS.md").exists())
+            self.assertFalse((root / "channel").exists())
             self.assertFalse((home / "orch/channel").exists())

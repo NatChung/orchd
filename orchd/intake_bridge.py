@@ -12,7 +12,7 @@ import re
 import time
 import uuid
 
-from . import intake, store
+from . import intake, legacy_guard, store
 
 VERSION = 2
 CONTENT_MAX = 100_000
@@ -199,7 +199,7 @@ def latest_revision(con, receipt_id):
                        (receipt_id,)).fetchone()[0]
 
 
-def submit(con, payload, *, producer, producers, _receipt_hook=None):
+def submit(con, payload, *, producer, producers):
     """Version-2 submit. Same identity returns the original receipt as `duplicate` (a new suggestion is appended
     as a new revision); the same key with different text or attachments is `conflict` and changes nothing."""
     from . import intake_notify
@@ -208,11 +208,11 @@ def submit(con, payload, *, producer, producers, _receipt_hook=None):
     digest = _identity_hash(event, content)
     urgency = _suggestion_urgency(suggestion)
     with store.immediate(con):
-        from .channels.repository import require_legacy_admission
-        require_legacy_admission(con, provider=event['provider'], account=event['account'])
+        legacy_guard.require_legacy_admission(con, provider=event['provider'], account=event['account'])
         row = con.execute("SELECT * FROM intake_events WHERE provider=? AND account=? AND event_id=?",
                           (event["provider"], event["account"], event["event_id"])).fetchone()
         if row is not None:
+            legacy_guard.require_legacy_access(con, row["receipt_id"])
             if row["content_sha256"] != digest:
                 raise intake.IntakeError("conflict", "event_id already received with different content; not overwritten")
             revision = latest_revision(con, row["receipt_id"])
@@ -220,8 +220,6 @@ def submit(con, payload, *, producer, producers, _receipt_hook=None):
                 revision, appended = _add_suggestion(con, row["receipt_id"], suggestion, producer)
                 if appended:
                     intake_notify.upgrade(con, row["receipt_id"], urgency)
-            if _receipt_hook:
-                _receipt_hook(con, row['receipt_id'])
             return dict(intake._receipt(row, "duplicate"), suggestion_revision=revision)
         if owner is not None:
             intake._check_owner(con, owner)
@@ -245,8 +243,6 @@ def submit(con, payload, *, producer, producers, _receipt_hook=None):
             revision, _ = _add_suggestion(con, receipt_id, suggestion, producer)
         if owner is not None:
             intake_notify.enqueue(con, receipt_id, owner, urgency)
-        if _receipt_hook:
-            _receipt_hook(con, receipt_id)
         receipt = intake._receipt(con.execute("SELECT * FROM intake_events WHERE receipt_id=?",
                                               (receipt_id,)).fetchone(), "received")
     return dict(receipt, suggestion_revision=revision, urgency=urgency)
