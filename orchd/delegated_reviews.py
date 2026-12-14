@@ -111,7 +111,8 @@ def install(source_con, target_con, *, task_id, expected, route, authorization, 
         old = target_con.execute('SELECT * FROM delegated_review_grants WHERE grant_id=?', (grant_id,)).fetchone()
         if old['grant_json'] != raw or not old['enabled']:
             raise PermissionError('review delegation changed or revoked')
-    with store.immediate(source_con):
+    # Serialize the route change with the final owner check and send in core._wake.
+    with store.task_delivery(source_con, [task_id]), store.immediate(source_con):
         source_con.execute('INSERT OR IGNORE INTO delegated_review_targets VALUES(?,?,?)', (task_id, target_path, grant_id))
         old = source_con.execute('SELECT * FROM delegated_review_targets WHERE task_id=?', (task_id,)).fetchone()
         if tuple(old) != (task_id, target_path, grant_id):
