@@ -148,9 +148,9 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
             reasons = _obligation_reasons(con, current, external_owners, created_before, release) or runtime_reasons
             if reasons:
                 return dict(orch_id=orch_id, status="retained", reasons=reasons)
-            now = time.time()
+            reserved_at = row["prune_requested_at"] if row["prune_requested_at"] is not None else time.time()
             con.execute("UPDATE orchs SET stopped_at=COALESCE(stopped_at,?),"
-                        "prune_requested_at=COALESCE(prune_requested_at,?) WHERE id=?", (now, now, orch_id))
+                        "prune_requested_at=? WHERE id=?", (reserved_at, reserved_at, orch_id))
 
         # Refresh the provider status after the reservation. Work can start in
         # the provider while the earlier DB and socket checks are running.
@@ -166,22 +166,27 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
             if not reasons and row["kind"] == "claude" and owner_health(row, fresh_jobs)["state"] == "alive":
                 if jobs.get(row["job_id"], {}).get("pid") != fresh_jobs[row["job_id"]]["pid"]:
                     reasons = ["runtime_changed"]
+            # Archive verification can be slow. Cancel the reservation if Codex
+            # became busy or unverifiable before any stop signal was sent.
+            if not reasons and row["kind"] == "codex":
+                state = codex_orch.probe(row)["state"]
+                if state not in ("idle", "dead"):
+                    reasons = ["orch_not_idle" if state == "alive" else "runtime_unverified"]
         except (OSError, ValueError, RuntimeError):
             reasons = ["pre_stop_verification_failed"]
         if reasons:
             if row["prune_requested_at"] is None:
                 con.execute("UPDATE orchs SET stopped_at=?,prune_requested_at=NULL WHERE id=? AND prune_requested_at=?",
-                            (row["stopped_at"], orch_id, now))
+                            (row["stopped_at"], orch_id, reserved_at))
             return dict(orch_id=orch_id, status="retained", reasons=reasons)
 
         # Keep the per-Orch lock across the provider operation, not SQLite's writer lock.
         try:
             jobs = fresh_jobs
             if row["kind"] == "codex":
-                state = codex_orch.probe(row)["state"]
                 if state == "idle":
                     codex_orch.stop(row)
-                if state not in ("idle", "dead") or codex_orch.probe(row)["state"] != "dead":
+                if codex_orch.probe(row)["state"] != "dead":
                     return dict(orch_id=orch_id, status="unconfirmed", reasons=["stop_not_verified"])
             elif owner_health(row, jobs)["state"] == "alive":
                 rt.stop_worker(row["job_id"])
@@ -191,12 +196,27 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
                 return dict(orch_id=orch_id, status="unconfirmed", reasons=["stop_not_verified"])
         except Exception:
             return dict(orch_id=orch_id, status="unconfirmed", reasons=["stop_not_verified"])
+        # Desktop and listener files can change independently of the delivery
+        # locks while the provider exits. Keep filesystem I/O outside SQLite.
+        try:
+            archive_changed = release and archived_chat.binding(con, orch_id) != release
+            final_owners = listener_owners(routing_config)
+            reasons = ["binding_or_work_changed"] if archive_changed else []
+        except (OSError, ValueError, RuntimeError):
+            reasons = ["post_stop_verification_failed"]
         now = time.time()
         with store.immediate(con):
+            reasons = reasons or _obligation_reasons(
+                con, store.get_orch(con, orch_id), final_owners, created_before, release)
+            if reasons:
+                # Exit was confirmed. Allow recovery of the original session on
+                # demand, even when reconciling a previous uncertain stop.
+                con.execute("UPDATE orchs SET stopped_at=NULL,prune_requested_at=NULL "
+                            "WHERE id=? AND prune_requested_at=? AND stopped_at=?",
+                            (orch_id, reserved_at, reserved_at))
+                return dict(orch_id=orch_id, status="unconfirmed", reasons=reasons)
             if release:
                 # Keep the entry key for historical messages and answer-submission foreign keys.
-                if _obligation_reasons(con, store.get_orch(con, orch_id), updated_owners, created_before, release):
-                    return dict(orch_id=orch_id, status="unconfirmed", reasons=["binding_or_work_changed"])
                 changed = con.execute("UPDATE entries SET orch_id='',thread_id=NULL WHERE id=? AND thread_id=? "
                                       "AND orch_id=?", (*release, orch_id)).rowcount
                 if changed != 1:

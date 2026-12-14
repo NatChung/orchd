@@ -155,6 +155,50 @@ class ArchivedPruneTest(unittest.TestCase):
         self.assert_retained("race", key, "binding_or_work_changed")
         self.assertIsNone(store.get_orch(self.con, "race")["stopped_at"])
 
+    def assert_recoverable(self, name, key, thread):
+        owner = store.get_orch(self.con, name)
+        for field in ("archived_at", "stopped_at", "prune_requested_at"):
+            self.assertIsNone(owner[field], field)
+        binding = self.con.execute("SELECT orch_id,thread_id FROM entries WHERE id=?", (key,)).fetchone()
+        self.assertEqual(tuple(binding), (name, thread))
+
+    def test_restore_binding_if_archive_or_routing_changes_during_stop(self):
+        stop = self.rt.stop_worker.side_effect
+
+        def change_during_stop(job):
+            if job == "restored":
+                path = next(self.archived.glob(f"*-{thread}.jsonl"))
+                path.rename(self.active / path.name)
+            elif job == "listener":
+                with self.manifest.open("a") as stream:
+                    stream.write('line_bound_owners=["listener"]\n')
+            elif job == "incoming":
+                self.message(key, job, "in", "message", None, "delivered")
+            else:
+                self.manifest.unlink()
+            stop(job)
+
+        self.rt.stop_worker.side_effect = change_during_stop
+        for name in ("restored", "listener", "incoming", "unreadable"):
+            with self.subTest(name=name):
+                key, thread = self.chat(name)
+                result = self.apply(name)
+                self.assertEqual(result["status"], "unconfirmed")
+                self.assertNotIn(name, self.jobs)
+                self.assert_recoverable(name, key, thread)
+
+    def test_final_codex_probe_can_cancel_without_leaving_stop_intent(self):
+        key, thread = self.chat("busy")
+        self.con.execute("UPDATE orchs SET kind='codex',codex_probe=? WHERE id='busy'",
+                         (json.dumps({"managed_by":"orchd"}),))
+        for last in ({"state": "alive"}, {"state": "unknown"}, OSError("probe failed")):
+            with self.subTest(last=last), patch.object(codex_orch, "probe", side_effect=[
+                {"state": "idle"}, {"state": "idle"}, last
+            ]), patch.object(codex_orch, "stop") as stop:
+                self.assertEqual(self.apply("busy")["status"], "retained")
+                stop.assert_not_called()
+                self.assert_recoverable("busy", key, thread)
+
     def test_managed_codex_only_stops_when_idle_and_confirms_death(self):
         key, _ = self.chat("codex")
         self.con.execute("UPDATE orchs SET kind='codex',codex_probe=? WHERE id='codex'",
