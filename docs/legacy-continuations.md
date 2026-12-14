@@ -27,3 +27,26 @@ This module does not migrate all legacy tasks or authorize all channel messages.
 Deployment must separately bind one exact destination, preserve untrusted input
 context, retain full worker reports, approve the public response and reconcile
 outbound provider receipts. Do not enable unrelated tasks as an acceptance shortcut.
+
+## Review routing for a retained interface author
+
+Use `authorize_retained` only for a completed, idle app-server turn with a
+held native lease and an authenticated interface origin. Supply the six original
+worker fields, explicit authorization, the exact destination (account, workspace,
+channel, thread, project and repository), and independently verified lease ID,
+owner and origin digest. The operation records a typed routing grant in the
+existing transport registry. It does not create or replace the original lease,
+receipt, worker, pending close or delivery journal. The original `authorize`
+entry still refuses native tasks.
+
+Keep incoming traffic disabled during setup. First reconcile outstanding source
+requests. Then install the destination using `delegated_reviews.install` and
+verify `check` with the exact identity and route. A missing or revoked delegation
+blocks use. The old owner cannot approve a retained route in its place. A failed
+installation can be retried with identical inputs. A change in identity,
+destination, original request or lease requires investigation. Do not replace
+the source or re-send an uncertain delivery.
+
+Admission does not submit work. Use a stable native followup key for one user
+intent and inspect its original acceptance and provider evidence on recovery.
+Do not grant product actions or enable unrelated destinations during validation.

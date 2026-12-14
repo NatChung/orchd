@@ -1,8 +1,9 @@
-"""Operator admission for an existing task whose original dispatch predates receipts.
+"""Operator routing for legacy tasks and explicitly retained interface workers.
 
 This records new authority, never fabricates historical request provenance. It
 cannot release an existing lease or change the owner, attempt, model or session.
 """
+import hashlib
 import json
 import os
 import time
@@ -15,6 +16,12 @@ from . import store, task_continuations, task_origins
 def operator_only():
     if any(os.environ.get(k) for k in ('ORCHD_TASK_ID', 'ORCHD_WORKTREE', 'ORCHD_ORCH_ID')):
         raise PermissionError('legacy admission requires the trusted Operator entry')
+
+
+def _ensure_grants(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS legacy_continuation_grants (
+        task_id TEXT PRIMARY KEY, grant_json TEXT NOT NULL, digest TEXT NOT NULL,
+        enabled INTEGER NOT NULL, created_at REAL NOT NULL)""")
 
 
 def authorize(con, task_id, *, expected, authorization, route):
@@ -31,9 +38,7 @@ def authorize(con, task_id, *, expected, authorization, route):
         grant = dict(task_id=task_id, worker={k:task[k] for k in task_continuations.WORKER_FIELDS},
                      repo=task['repo'], repo_path=task['repo_path'], authorization=authorization, route=route)
         raw = json.dumps(grant, sort_keys=True, ensure_ascii=False)
-        con.execute('''CREATE TABLE IF NOT EXISTS legacy_continuation_grants (
-            task_id TEXT PRIMARY KEY, grant_json TEXT NOT NULL, digest TEXT NOT NULL,
-            enabled INTEGER NOT NULL, created_at REAL NOT NULL)''')
+        _ensure_grants(con)
         old = con.execute('SELECT * FROM legacy_continuation_grants WHERE task_id=?', (task_id,)).fetchone()
         if old:
             if old['grant_json'] != raw or not old['enabled']:
@@ -53,7 +58,73 @@ def authorize(con, task_id, *, expected, authorization, route):
         return grant
 
 
+def _retained_source(con, task, lease, native):
+    """Authenticate an existing interface receipt without changing custody."""
+    row = con.execute('SELECT * FROM task_origins WHERE task_id=?', (task['id'],)).fetchone()
+    if (not row or type(row['request_id']) is not int or not lease
+            or lease['state'] != 'held' or lease['id'] != native['lease_id']
+            or lease['owner'] != native['owner']
+            or lease['origin_digest'] != native['origin_digest']
+            or row['origin_digest'] != native['origin_digest']):
+        raise PermissionError('retained interface authority changed')
+    request = con.execute("""SELECT r.* FROM interface_requests r
+        JOIN interfaces i ON i.id=r.interface_id AND i.orch_id=r.orch_id
+        WHERE r.id=? AND i.disabled=0 AND r.orch_id=?""",
+        (row['request_id'], task['orch_thread'])).fetchone()
+    if not request:
+        raise PermissionError('retained interface unavailable')
+    original = dict(source='interface_request', request_id=request['id'],
+                    interface_id=request['interface_id'], conversation=request['conversation'],
+                    request_key=request['request_key'], repositories={task['repo']: task['repo_path']},
+                    request_body_sha256=hashlib.sha256(request['body'].encode()).hexdigest())
+    if json.loads(row['origin']) != original or task_origins.digest(original) != native['origin_digest']:
+        raise PermissionError('retained interface receipt changed')
+
+
+def authorize_retained(con, task_id, *, expected, authorization, route, lease_id, origin_digest, owner):
+    """Bind one reviewed route to an idle retained author. Never dispatch or wake it."""
+    operator_only()
+    if (not isinstance(expected, dict) or set(expected) != set(store.ANSWER_TARGET_FIELDS)
+            or not isinstance(route, dict)
+            or set(route) != {'account', 'workspace', 'channel', 'thread', 'project', 'repo'}
+            or not all(isinstance(v, str) and v.strip() for v in
+                       (*expected.values(), *route.values(), authorization, lease_id, origin_digest, owner))):
+        raise ValueError('complete retained worker, authority and destination required')
+    with store.task_delivery(con, [task_id]), store.immediate(con):
+        task = store.get_task(con, task_id)
+        native = dict(lease_id=lease_id, origin_digest=origin_digest, owner=owner)
+        grant = dict(task_id=task_id, worker={k: task[k] for k in task_continuations.WORKER_FIELDS},
+                     repo=task['repo'], repo_path=task['repo_path'], authorization=authorization,
+                     route=route, retained=native)
+        _ensure_grants(con)
+        old = con.execute('SELECT * FROM legacy_continuation_grants WHERE task_id=?', (task_id,)).fetchone()
+        if old:
+            if not old['enabled'] or json.loads(old['grant_json']) != grant:
+                raise PermissionError('retained route changed or revoked')
+        else:
+            if (task['active_turn'] or task['turn_state'] != 'completed'
+                    or store.pending_answer_count(con, task_id)
+                    or con.execute("""SELECT 1 FROM worker_deliveries WHERE task_id=?
+                        AND state IN ('sending','uncertain')""", (task_id,)).fetchone()):
+                raise ValueError('retained worker has unfinished delivery')
+            raw = json.dumps(grant, sort_keys=True, ensure_ascii=False)
+            con.execute('INSERT INTO legacy_continuation_grants VALUES(?,?,?,1,?)',
+                        (task_id, raw, task_origins.digest(grant), time.time()))
+            store.add_message(con, task_id, 'retained_route_authorized', raw)
+        # Validate inside the transaction so any mismatch rolls back the entire admission.
+        _check_source(con, task_id, expected=expected, route=route)
+        return grant
+
+
 def check(con, task_id, *, expected, route):
+    task, grant = _check_source(con, task_id, expected=expected, route=route)
+    if 'retained' in grant:
+        from . import delegated_reviews
+        delegated_reviews.require_destination(con, task_id, task_origins.digest(grant))
+    return task
+
+
+def _check_source(con, task_id, *, expected, route):
     row = con.execute('SELECT * FROM legacy_continuation_grants WHERE task_id=?', (task_id,)).fetchone()
     if not row or not row['enabled']:
         raise PermissionError('legacy continuation authorization absent or revoked')
@@ -61,15 +132,21 @@ def check(con, task_id, *, expected, route):
     task = store.get_task(con, task_id)
     worker = {k:task[k] for k in task_continuations.WORKER_FIELDS}
     lease = task_continuations.get(con, task_id)
-    if (task_origins.digest(grant) != row['digest'] or grant['route'] != route
+    if 'retained' in grant:
+        if task['backend'] != 'app-server' or route.get('repo') != task['repo']:
+            raise PermissionError('retained worker or repository changed')
+        _retained_source(con, task, lease, grant['retained'])
+    elif not lease or lease['origin_digest'] != row['digest']:
+        raise PermissionError('original continuation identity or authority changed')
+    if (grant['task_id'] != task_id or task_origins.digest(grant) != row['digest'] or grant['route'] != route
             or task['status'] == 'closed' or grant['worker'] != worker
             or any(task[k] != v for k,v in expected.items())
             or set(expected) != set(store.ANSWER_TARGET_FIELDS)
             or (grant['repo'],grant['repo_path']) != (task['repo'],task['repo_path'])
-            or not lease or lease['state'] != 'held' or lease['origin_digest'] != row['digest']
+            or not lease or lease['state'] != 'held'
             or lease['worker'] != worker or lease['worker_digest'] != task_origins.digest(worker)):
         raise PermissionError('original continuation identity or authority changed')
-    return task
+    return task, grant
 
 
 def report_turn(con, task, request_key):
@@ -137,7 +214,7 @@ def worker_report(con, rt, task_id, text, *, request_key):
                      task_origins.digest({k:report[k] for k in ('task_id','kind','body','evidence','created_at')}),
                      request_key,acceptance_id))
     from . import delegated_reviews
-    if delegated_reviews.active(con, task_id):
+    if 'retained' in grant or delegated_reviews.active(con, task_id):
         # The destination reviewer consumes the complete native report after
         # provider completion. Never fall back to the historical owner.
         return True
