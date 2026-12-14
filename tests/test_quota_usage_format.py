@@ -12,6 +12,8 @@ from orchd import quota
 NOW = datetime.datetime(2026, 11, 12, 4, tzinfo=datetime.timezone.utc).timestamp()  # Nov 12 12:00 Asia/Taipei
 SESSION = 'Current session: 5% used · resets Nov 12, 4:30pm (Asia/Taipei)'
 WEEK = 'Current week (all models): 17% used · resets Nov 15, 1am (Asia/Taipei)'
+DECEMBER_NOW = datetime.datetime(2026, 12, 14, 4, tzinfo=datetime.timezone.utc).timestamp()
+WEEK_WITH_DAY = 'Current week (all models): 19% used · day 6 of 7 · resets Dec 16 at 1am (Asia/Taipei)'
 
 
 def result_for(display):
@@ -42,6 +44,15 @@ class ClaudeUsageDateFormatTest(unittest.TestCase):
         b = self.parse(SESSION.replace(', ', ' at '))[0]['reset_at']
         self.assertEqual(a, b)
 
+    def test_day_marker_does_not_relax_weekly_validation(self):
+        for line in (WEEK_WITH_DAY.replace('day 6', 'day 0'), WEEK_WITH_DAY.replace('day 6', 'day 8'),
+                     WEEK_WITH_DAY.replace('of 7', 'of 8'), WEEK_WITH_DAY.replace('19%', '101%'),
+                     WEEK_WITH_DAY.replace('Dec 16', 'Dec 13'), WEEK_WITH_DAY.replace('Dec 16', 'Dec 23'),
+                     WEEK_WITH_DAY.replace('Taipei', 'PrivateZone'),
+                     'Current session: 19% used · day 6 of 7 · resets Dec 14 at 1pm (Asia/Taipei)'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                self.parse(line, now=DECEMBER_NOW)
+
     def test_missing_fields_stay_unknown_without_fabrication(self):
         session, week = self.parse(WEEK)
         self.assertEqual((session['state'], session['used_percent']), ('unknown', None))
@@ -68,6 +79,35 @@ class ClaudeUsageDateFormatTest(unittest.TestCase):
 
 
 class ClaudeUsageRecoveryTest(unittest.TestCase):
+    def test_weekly_day_marker_recovers_refresh_without_reusing_missing_session(self):
+        now = DECEMBER_NOW
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = quota.Cache(Path(tmp) / 'quota.db')
+            quota.claude_usage(cache, 'Current session: 95% used · resets Dec 14 at 1pm (Asia/Taipei)\n'
+                               'Current week (all models): 19% used · resets Dec 16 at 1am (Asia/Taipei)', now=now - 60)
+            cache.codex({'rateLimits': {'primary': {'usedPercent': 60, 'windowDurationMins': 300,
+                'resetsAt': now + 10000}}}, now=now)
+            for stamp, display, expected in ((now - 30, 'unsupported', False), (now, WEEK_WITH_DAY, True)):
+                with patch.object(quota, '_run', return_value=result_for(display)), \
+                        patch.object(quota.time, 'time', return_value=stamp):
+                    self.assertEqual(quota.probe(cache, 'sonnet'), expected)
+            status = cache.status(now=now)
+            session, week = status['sonnet']['windows']
+            self.assertEqual((session['state'], session['used_percent'], session['reason']),
+                             ('unknown', None, 'missing Current session window'))
+            self.assertNotIn('reset_at', session)
+            self.assertEqual((week['state'], week['used_percent'], week['observed_at']), ('known', 19, now))
+            reset = datetime.datetime(2026, 12, 15, 17, tzinfo=datetime.timezone.utc).timestamp()
+            self.assertEqual(week['reset_at'], reset)
+            self.assertEqual(status['sonnet']['refresh']['last_success_at'], now)
+            self.assertIsNone(status['sonnet']['refresh']['error'])
+            self.assertEqual(quota.shadow(status, now=now, applied=True)['selected_alias'], 'sonnet')
+
+            expired_at = now + quota.SONNET_CLI_TTL + 1
+            stale = cache.status(now=expired_at)
+            self.assertEqual(stale['sonnet']['windows'][1]['reason'], 'expired TTL')
+            self.assertEqual(quota.shadow(stale, now=expired_at, applied=True)['selected_alias'], 'terra')
+
     def test_recovery_after_unsupported_display_refreshes_receipt_age_and_auto_balances(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache = quota.Cache(Path(tmp) / 'quota.db')
