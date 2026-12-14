@@ -47,7 +47,12 @@ def _handoff(rt, old, token):
         if path.is_file() and not path.is_symlink() and path.stat().st_size <= 32768:
             text = path.read_text(encoding="utf-8").strip()
             if text.endswith("HANDOFF_COMPLETE") and len(text) > 30:
-                return path, text
+                # The file can be complete while Claude is still finishing its turn.
+                # Wait outside transport locks, then revalidate the source at cutover.
+                job = (rt.live_jobs() or {}).get(old["job_id"], {})
+                if job.get("status") == "idle":
+                    _idle(rt, old)
+                    return path, text
         time.sleep(1)
     raise TimeoutError(f"No completed handoff for {old['id']}; original owner retained")
 

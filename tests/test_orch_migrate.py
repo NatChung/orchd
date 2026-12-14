@@ -39,7 +39,8 @@ class MigrateTest(unittest.TestCase):
         self.start = self.enter_patch(codex_orch, "start", return_value=self.candidate)
         self.stop = self.enter_patch(codex_orch, "stop")
         self.probe = self.enter_patch(codex_orch, "probe", return_value={"state":"idle","reason":"codex_thread_idle"})
-        self.enter_patch(orch_migrate, "_handoff", return_value=(Path("handoff.md"), "pending"))
+        if not getattr(self, "real_handoff", False):
+            self.enter_patch(orch_migrate, "_handoff", return_value=(Path("handoff.md"), "pending"))
 
     def enter_patch(self, obj, attr, **kwargs):
         p = patch.object(obj, attr, **kwargs)
@@ -119,3 +120,16 @@ class MigrateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "receipt"):
             codex_orch.verify_first_turn(rpc, "new", "gpt-6-astra",
                                          handoff={"owner": "o1234567", "notes": "wait"})
+
+    def test_waits_for_idle_after_handoff_file_appears(self):
+        self.real_handoff = True
+        self.prepare()
+        groups = Path(self.env["ORCHD_ORCH_HOME"]) / "groups"
+        groups.mkdir(parents=True)
+        def write(*args):
+            (groups / f"migration-{self.owner}-probe.md").write_text("Synthetic context.\nHANDOFF_COMPLETE")
+            self.job["status"] = "busy"
+        with patch.object(self.rt, "send_uds", side_effect=write), patch.object(
+                orch_migrate.time, "sleep", side_effect=lambda _: self.job.update(status="idle")) as wait:
+            orch_migrate._handoff(self.rt, self.old, "probe")
+            wait.assert_called_once()
