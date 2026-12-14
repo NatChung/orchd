@@ -199,6 +199,38 @@ class ArchivedPruneTest(unittest.TestCase):
                 stop.assert_not_called()
                 self.assert_recoverable("busy", key, thread)
 
+    def test_retry_releases_uncertain_stop_after_unarchive_only_on_confirmed_exit(self):
+        for batch in (False, True):
+            name = "retry-batch" if batch else "retry-one"
+            key, thread = self.chat(name)
+            self.con.execute("UPDATE orchs SET kind='codex',codex_probe=? WHERE id=?",
+                             (json.dumps({"managed_by": "orchd"}), name))
+            with self.subTest(batch=batch), patch.object(codex_orch, "probe") as probe, \
+                    patch.object(codex_orch, "stop") as stop:
+                probe.return_value = {"state": "idle"}
+                self.assertEqual(self.apply(name)["status"], "unconfirmed")
+                path = next(self.archived.glob(f"*-{thread}.jsonl"))
+                path.rename(self.active / path.name)
+                target = None if batch else name
+
+                def retry(apply):
+                    rows = orch_prune.run(self.con, self.rt, target, apply=apply, routing_config=self.manifest)
+                    row = next(item for item in rows if item["orch_id"] == name)
+                    self.assertEqual(row["status"], "retained")
+                    self.assertIn("desktop_binding", row["reasons"])
+
+                for state in ("unknown", "idle", "alive"):
+                    probe.return_value = {"state": state}
+                    retry(True)
+                    self.assertIsNotNone(store.get_orch(self.con, name)["prune_requested_at"])
+                probe.return_value = {"state": "dead"}
+                retry(False)
+                self.assertIsNotNone(store.get_orch(self.con, name)["prune_requested_at"])
+                retry(True)
+                stop.assert_called_once()
+                self.assert_recoverable(name, key, thread)
+                self.rt.stop_worker.assert_not_called()
+
     def test_managed_codex_only_stops_when_idle_and_confirms_death(self):
         key, _ = self.chat("codex")
         self.con.execute("UPDATE orchs SET kind='codex',codex_probe=? WHERE id='codex'",

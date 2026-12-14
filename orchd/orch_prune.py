@@ -65,17 +65,17 @@ def _managed(row):
         return False
 
 
-def _runtime_reasons(rt, row, jobs):
+def _runtime_reasons(rt, row, jobs, *, health=None):
     if row["kind"] == "codex":
         if not _managed(row):
             return ["unsupported_kind"]
-        state = codex_orch.probe(row)["state"]
+        state = (health or codex_orch.probe(row))["state"]
         if state == "alive":
             return ["orch_not_idle"]
         return [] if state in ("idle", "dead") else ["runtime_unverified"]
     if row["kind"] != "claude":
         return ["unsupported_kind"]
-    health = owner_health(row, jobs)
+    health = health or owner_health(row, jobs)
     if health["state"] == "unknown" or not row["socket"]:
         return ["runtime_unverified"]
     job = jobs.get(row["job_id"], {})
@@ -129,7 +129,13 @@ def listener_owners(path):
     return owners
 
 
-def _apply(con, rt, orch_id, routing_config, created_before=None):
+def _clear_reservation(con, orch_id, reserved_at):
+    con.execute("UPDATE orchs SET stopped_at=NULL,prune_requested_at=NULL "
+                "WHERE id=? AND prune_requested_at=? AND stopped_at=?",
+                (orch_id, reserved_at, reserved_at))
+
+
+def _apply(con, rt, orch_id, routing_config, created_before=None, *, reconcile_only=False):
     release = archived_chat.binding(con, orch_id)
     locks = [f"orch:{orch_id}"]
     if release:
@@ -139,16 +145,23 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
         row = store.get_orch(con, orch_id)
         if row is None:
             raise ValueError(f"unknown Orch {orch_id}")
-        runtime_reasons = _runtime_reasons(rt, row, jobs)
+        pending = row["prune_requested_at"]
+        health = owner_health(row, jobs) if pending is not None else None
+        runtime_reasons = _runtime_reasons(rt, row, jobs, health=health)
         external_owners = listener_owners(routing_config)
         with store.immediate(con):
             current = store.get_orch(con, orch_id)
             if dict(current) != dict(row):
                 return dict(orch_id=orch_id, status="retained", reasons=["orch_changed"])
             reasons = _obligation_reasons(con, current, external_owners, created_before, release) or runtime_reasons
-            if reasons:
-                return dict(orch_id=orch_id, status="retained", reasons=reasons)
-            reserved_at = row["prune_requested_at"] if row["prune_requested_at"] is not None else time.time()
+            if reasons or reconcile_only:
+                # An uncertain stop may finish after the user restores a chat.
+                # Release only that reservation, never the binding. Retained
+                # batch items must not start a stop even if protection changed.
+                if reasons and health and health["state"] == "dead" and not runtime_reasons:
+                    _clear_reservation(con, orch_id, pending)
+                return dict(orch_id=orch_id, status="retained", reasons=reasons or ["orch_changed"])
+            reserved_at = pending if pending is not None else time.time()
             con.execute("UPDATE orchs SET stopped_at=COALESCE(stopped_at,?),"
                         "prune_requested_at=? WHERE id=?", (reserved_at, reserved_at, orch_id))
 
@@ -211,9 +224,7 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
             if reasons:
                 # Exit was confirmed. Allow recovery of the original session on
                 # demand, even when reconciling a previous uncertain stop.
-                con.execute("UPDATE orchs SET stopped_at=NULL,prune_requested_at=NULL "
-                            "WHERE id=? AND prune_requested_at=? AND stopped_at=?",
-                            (orch_id, reserved_at, reserved_at))
+                _clear_reservation(con, orch_id, reserved_at)
                 return dict(orch_id=orch_id, status="unconfirmed", reasons=reasons)
             if release:
                 # Keep the entry key for historical messages and answer-submission foreign keys.
@@ -255,7 +266,10 @@ def run(con, rt, orch_id=None, *, apply=False, routing_config=None):
         except TimeoutError:
             return [dict(orch_id=None, status="skipped", reasons=["batch_already_running"])]
         preview = _preview(con, rt, None, listener_owners(routing_config), created_before)
+        pending = {row[0] for row in con.execute("SELECT id FROM orchs WHERE prune_requested_at IS NOT NULL")}
         for index, item in enumerate(preview):
-            if item["status"] == "eligible":
-                preview[index] = _apply(con, rt, item["orch_id"], routing_config, created_before)
+            retained = item["status"] == "retained"
+            if not retained or item["orch_id"] in pending:
+                preview[index] = _apply(con, rt, item["orch_id"], routing_config, created_before,
+                                        reconcile_only=retained)
         return preview
