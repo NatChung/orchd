@@ -1285,6 +1285,8 @@ def main(argv=None):
             return 0
         except Exception as error:
             print(f"orch migrate: {error}", file=sys.stderr)
+            for note in getattr(error, "__notes__", ()):
+                print(f"orch migrate: {note}", file=sys.stderr)
             return 1
     if args.cmd == "orch restart":
         from orchd import orch_restart, stats

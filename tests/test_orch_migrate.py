@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from orchd import codex_orch, core, orch_migrate, store
+from orchd import codex_orch, core, entry, orch_migrate, orch_revive, store
+from orchd.runtime import UDSWriteUncertain
 from tests import test_desktop_per_thread as fixtures
 
 
@@ -90,9 +91,123 @@ class MigrateTest(unittest.TestCase):
         with patch.object(orch_migrate.orch_revive, "revive") as resume:
             with self.assertRaisesRegex(RuntimeError, "idle"):
                 self.migrate()
-            resume.assert_called_once_with(self.con, self.rt, self.owner)
+            resume.assert_called_once_with(self.con, self.rt, self.owner, expected=self.old)
         self.stop.assert_called_once()
         self.assertEqual(dict(store.get_orch(self.con, self.owner)), self.old)
+
+    def test_stale_claude_send_follows_completed_cutover_once(self):
+        self.prepare()
+
+        def cutover_before_connect(*args):
+            self.migrate()
+            raise ConnectionRefusedError(self.old["socket"])
+
+        with patch.object(self.rt, "send_uds", side_effect=cutover_before_connect) as claude_send, \
+                patch.object(codex_orch, "send") as codex_send:
+            delivered = orch_revive.send(self.con, self.rt, self.owner, "wake")
+        claude_send.assert_called_once_with(self.old["socket"], self.old["session_id"], "wake")
+        codex_send.assert_called_once_with(delivered, "wake")
+        self.assertEqual(delivered["session_id"], self.candidate["session_id"])
+        self.assertFalse(getattr(self.rt, "resumed_orchs", []))
+
+    def test_entry_does_not_retry_uncertain_claude_write_after_cutover(self):
+        self.prepare()
+        turn = self.user_turn(self.thread, "stay once")
+        with patch.object(self.rt, "send_uds", side_effect=UDSWriteUncertain()) as send:
+            msg = self.data(self.desktop(self.thread, turn, "relay"))
+            self.assertEqual(msg["status"], "uncertain")
+            send.assert_called_once()
+        self.migrate()
+        with patch.object(codex_orch, "send") as send:
+            entry.deliver_inbound(self.con, self.rt, "chat-" + self.thread)
+            send.assert_not_called()
+
+    def test_still_listed_retired_source_can_be_resumed(self):
+        self.prepare()
+        self.job.update(pid=None, status=None)
+        self.rt.dead_sockets = {self.old["socket"]}
+        start = self.rt.start_orch
+
+        def resume(*args, **kwargs):
+            socket, job, session = start(*args, **kwargs)
+            self.rt.dead_sockets.clear()
+            self.rt.jobs[job].update(sessionId=session, cwd=self.env["ORCHD_ORCH_HOME"])
+            return socket, job, session
+
+        with patch.object(self.rt, "start_orch", side_effect=resume):
+            self.assertEqual(self.migrate()["status"], "migrated")
+        self.assertEqual(self.rt.resumed_orchs, [(self.owner, self.old["model"], self.old["session_id"])])
+        self.assertEqual(self.rt.stopped, ["resumed1"])
+
+    def test_cutover_accepts_stop_with_matching_historical_job(self):
+        self.prepare()
+
+        def stop(job):
+            self.rt.dead_sockets = {self.old["socket"]}
+            self.rt.jobs[job].update(pid=None, status=None)
+
+        with patch.object(self.rt, "stop_worker", side_effect=stop):
+            self.assertEqual(self.migrate()["status"], "migrated")
+        self.assertFalse(getattr(self.rt, "resumed_orchs", []))
+
+    def test_refuses_unverified_source_identity_even_with_dead_socket(self):
+        cases = ({"pid": None, "status": None, "sessionId": "wrong"},
+                 {"pid": None, "status": None, "cwd": "/wrong-home"},
+                 {"pid": 4242, "status": "idle"})
+        self.prepare()
+        self.rt.dead_sockets = {self.old["socket"]}
+        original = self.job.copy()
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.job.update(original | changes)
+                with self.assertRaisesRegex(ValueError, "idle"):
+                    self.migrate()
+        self.assertFalse(getattr(self.rt, "resumed_orchs", []))
+        self.assertFalse(self.rt.stopped)
+        self.assertEqual(dict(store.get_orch(self.con, self.owner)), self.old)
+
+    def test_historical_job_identity_conflict_after_stop_blocks_cutover_and_recovery(self):
+        self.prepare()
+
+        def stop(job):
+            self.rt.dead_sockets = {self.old["socket"]}
+            self.job.update(pid=None, status=None, sessionId="different-session")
+
+        with patch.object(self.rt, "stop_worker", side_effect=stop), \
+                patch.object(orch_migrate.time, "monotonic", side_effect=range(0, 101, 20)):
+            with self.assertRaisesRegex(RuntimeError, "stop unconfirmed"):
+                self.migrate()
+        self.stop.assert_called_once_with(self.candidate)
+        self.assertFalse(getattr(self.rt, "resumed_orchs", []))
+        self.assertEqual(dict(store.get_orch(self.con, self.owner)), self.old)
+
+    def test_both_cleanup_failures_are_reported_with_original_error(self):
+        self.prepare()
+        primary = RuntimeError("cutover check failed")
+        self.probe.side_effect = [{"state": "idle"}, primary]
+        self.stop.side_effect = OSError("cleanup socket error")
+        with patch.object(self.rt, "start_orch", side_effect=ValueError("cannot resume")) as resume:
+            with self.assertRaises(RuntimeError) as caught:
+                self.migrate()
+            resume.assert_called_once()
+        self.assertIs(caught.exception, primary)
+        self.assertEqual(caught.exception.__notes__, ["Codex candidate cleanup failed (OSError)",
+                                                      "Claude source recovery failed (ValueError)"])
+
+    def test_cleanup_leaves_committed_candidate_running(self):
+        self.prepare()
+        cutover = orch_migrate._cutover
+
+        def fail_after_commit(*args):
+            cutover(*args)
+            raise RuntimeError("post-commit failure")
+
+        with patch.object(orch_migrate, "_cutover", side_effect=fail_after_commit):
+            with self.assertRaisesRegex(RuntimeError, "post-commit failure"):
+                self.migrate()
+        self.stop.assert_not_called()
+        self.assertFalse(getattr(self.rt, "resumed_orchs", []))
+        self.assertEqual(store.get_orch(self.con, self.owner)["session_id"], self.candidate["session_id"])
 
     def test_worker_notification_while_staging_aborts_without_stopping_source(self):
         self.prepare()
@@ -133,3 +248,17 @@ class MigrateTest(unittest.TestCase):
                 orch_migrate.time, "sleep", side_effect=lambda _: self.job.update(status="idle")) as wait:
             orch_migrate._handoff(self.rt, self.old, "probe")
             wait.assert_called_once()
+
+    def test_handoff_waits_for_partial_utf8_and_standalone_marker(self):
+        self.real_handoff = True
+        self.prepare()
+        groups = Path(self.env["ORCHD_ORCH_HOME"]) / "groups"
+        groups.mkdir(parents=True)
+        path = groups / f"migration-{self.owner}-probe.md"
+        notes = "已交接待辦事項，後續作業請參閱任務記錄。"
+        payload = f"{notes}\nHANDOFF_COMPLETE"
+        updates = iter([f"{notes} ending in HANDOFF_COMPLETE", payload])
+        with patch.object(self.rt, "send_uds", side_effect=lambda *_: path.write_bytes("交".encode()[:2])), \
+                patch.object(orch_migrate.time, "sleep", side_effect=lambda _: path.write_text(next(updates))) as wait:
+            self.assertEqual(orch_migrate._handoff(self.rt, self.old, "probe"), (path, payload))
+            self.assertEqual(wait.call_count, 2)

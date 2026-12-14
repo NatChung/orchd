@@ -4,7 +4,7 @@ from pathlib import Path
 import time
 import tomllib
 
-from . import inventory, store
+from . import archived_chat, codex_orch, inventory, store
 from .orch_health import owner_health
 
 BATCH_MIN_AGE_SECONDS = 600
@@ -15,7 +15,7 @@ def _bound(con, table, predicate, orch_id):
     return bool(present and con.execute(f"SELECT 1 FROM {table} WHERE {predicate} LIMIT 1", (orch_id,)).fetchone())
 
 
-def _obligation_reasons(con, row, external_owners=frozenset(), created_before=None):
+def _obligation_reasons(con, row, external_owners=frozenset(), created_before=None, release=None):
     orch_id = row["id"]
     reasons = []
     if created_before is not None and row["created_at"] > created_before:
@@ -24,7 +24,8 @@ def _obligation_reasons(con, row, external_owners=frozenset(), created_before=No
         reasons.append("external_listener_binding")
     if inventory.pending_notifications(con, orch_id):
         reasons.append("pending_worker_notifications")
-    if _bound(con, "entries", "orch_id=?", orch_id):
+    bindings = [tuple(r) for r in con.execute("SELECT id,thread_id FROM entries WHERE orch_id=?", (orch_id,))]
+    if bindings and bindings != [release]:
         reasons.append("desktop_binding")
     if _bound(con, "entry_messages", "orch_id=? AND ("
               "(kind='question' AND question_state IN ('current','queued','snoozed')) OR "
@@ -52,12 +53,28 @@ def _obligation_reasons(con, row, external_owners=frozenset(), created_before=No
     pending = "prune_requested_at" in row.keys() and row["prune_requested_at"] is not None
     if row["stopped_at"] is not None and not pending:
         reasons.append("already_stopped")
-    elif row["kind"] != "claude":
+    elif row["kind"] != "claude" and not (bindings and _managed(row)):
         reasons.append("unsupported_kind")
     return reasons
 
 
+def _managed(row):
+    try:
+        return codex_orch.managed(row)
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return False
+
+
 def _runtime_reasons(rt, row, jobs):
+    if row["kind"] == "codex":
+        if not _managed(row):
+            return ["unsupported_kind"]
+        state = codex_orch.probe(row)["state"]
+        if state == "alive":
+            return ["orch_not_idle"]
+        return [] if state in ("idle", "dead") else ["runtime_unverified"]
+    if row["kind"] != "claude":
+        return ["unsupported_kind"]
     health = owner_health(row, jobs)
     if health["state"] == "unknown" or not row["socket"]:
         return ["runtime_unverified"]
@@ -113,18 +130,22 @@ def listener_owners(path):
 
 
 def _apply(con, rt, orch_id, routing_config, created_before=None):
-    with store.task_delivery(con, [f"orch:{orch_id}"]):
+    release = archived_chat.binding(con, orch_id)
+    locks = [f"orch:{orch_id}"]
+    if release:
+        locks.extend(["desktop-entry:" + release[0], "entry:" + release[0]])
+    with store.task_delivery(con, locks):
         jobs = rt.live_jobs(timeout=10)
         row = store.get_orch(con, orch_id)
         if row is None:
             raise ValueError(f"unknown Orch {orch_id}")
-        runtime_reasons = _runtime_reasons(rt, row, jobs) if row["kind"] == "claude" else ["unsupported_kind"]
+        runtime_reasons = _runtime_reasons(rt, row, jobs)
         external_owners = listener_owners(routing_config)
         with store.immediate(con):
             current = store.get_orch(con, orch_id)
             if dict(current) != dict(row):
                 return dict(orch_id=orch_id, status="retained", reasons=["orch_changed"])
-            reasons = _obligation_reasons(con, current, external_owners, created_before) or runtime_reasons
+            reasons = _obligation_reasons(con, current, external_owners, created_before, release) or runtime_reasons
             if reasons:
                 return dict(orch_id=orch_id, status="retained", reasons=reasons)
             now = time.time()
@@ -139,7 +160,10 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
             reasons = _runtime_reasons(rt, row, fresh_jobs)
             if orch_id in updated_owners:
                 reasons = ["external_listener_binding"]
-            if not reasons and owner_health(row, fresh_jobs)["state"] == "alive":
+            if release and (archived_chat.binding(con, orch_id) != release or
+                            _obligation_reasons(con, row, updated_owners, created_before, release)):
+                reasons = ["binding_or_work_changed"]
+            if not reasons and row["kind"] == "claude" and owner_health(row, fresh_jobs)["state"] == "alive":
                 if jobs.get(row["job_id"], {}).get("pid") != fresh_jobs[row["job_id"]]["pid"]:
                     reasons = ["runtime_changed"]
         except (OSError, ValueError, RuntimeError):
@@ -153,16 +177,32 @@ def _apply(con, rt, orch_id, routing_config, created_before=None):
         # Keep the per-Orch lock across the provider operation, not SQLite's writer lock.
         try:
             jobs = fresh_jobs
-            if owner_health(row, jobs)["state"] == "alive":
+            if row["kind"] == "codex":
+                state = codex_orch.probe(row)["state"]
+                if state == "idle":
+                    codex_orch.stop(row)
+                if state not in ("idle", "dead") or codex_orch.probe(row)["state"] != "dead":
+                    return dict(orch_id=orch_id, status="unconfirmed", reasons=["stop_not_verified"])
+            elif owner_health(row, jobs)["state"] == "alive":
                 rt.stop_worker(row["job_id"])
                 jobs = rt.live_jobs(timeout=10)
-            if owner_health(row, jobs)["state"] != "dead" or rt.socket_listening(row["socket"]) is not False:
+            if row["kind"] == "claude" and (owner_health(row, jobs)["state"] != "dead"
+                                            or rt.socket_listening(row["socket"]) is not False):
                 return dict(orch_id=orch_id, status="unconfirmed", reasons=["stop_not_verified"])
         except Exception:
             return dict(orch_id=orch_id, status="unconfirmed", reasons=["stop_not_verified"])
         now = time.time()
-        con.execute("UPDATE orchs SET archived_at=?,first_seen_dead=COALESCE(first_seen_dead,?),"
-                    "last_verified_dead=?,prune_requested_at=NULL WHERE id=?", (now, now, now, orch_id))
+        with store.immediate(con):
+            if release:
+                # Keep the entry key for historical messages and answer-submission foreign keys.
+                if _obligation_reasons(con, store.get_orch(con, orch_id), updated_owners, created_before, release):
+                    return dict(orch_id=orch_id, status="unconfirmed", reasons=["binding_or_work_changed"])
+                changed = con.execute("UPDATE entries SET orch_id='',thread_id=NULL WHERE id=? AND thread_id=? "
+                                      "AND orch_id=?", (*release, orch_id)).rowcount
+                if changed != 1:
+                    raise ValueError("Desktop binding changed during cleanup")
+            con.execute("UPDATE orchs SET archived_at=?,first_seen_dead=COALESCE(first_seen_dead,?),"
+                        "last_verified_dead=?,prune_requested_at=NULL WHERE id=?", (now, now, now, orch_id))
         return dict(orch_id=orch_id, status="stopped_and_archived", reasons=[])
 
 
@@ -173,7 +213,8 @@ def _preview(con, rt, orch_id, external_owners, created_before=None):
     jobs = rt.live_jobs(timeout=10)
     result = []
     for row in rows:
-        reasons = _obligation_reasons(con, row, external_owners, created_before) or _runtime_reasons(rt, row, jobs)
+        release = archived_chat.binding(con, row["id"])
+        reasons = _obligation_reasons(con, row, external_owners, created_before, release) or _runtime_reasons(rt, row, jobs)
         result.append(dict(orch_id=row["id"], status="retained" if reasons else "eligible", reasons=reasons))
     return result
 

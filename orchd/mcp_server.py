@@ -39,10 +39,10 @@ TOOLS = [
     {"name": "list_orchs",
      "annotations": {"readOnlyHint": False},
      "description": "Full registry inventory as JSON text (also supplied as structuredContent), including dead, "
-                    "unknown and archived Orchs. Only the CLI filters its default display. Returns orch_id, kind, "
+                    "unknown and archived Orchs. Only the CLI filters its default display. Returns orch_id, kind, model (registered ID), last_turn (observed Codex model and timestamp or null), "
                     "created_at, stopped_at, health (alive/idle/dead/unknown), archived, archival observation timestamps, health_reason and open_task_count; "
                     "counts covers registered Orchs only. stopped_at is bookkeeping, not liveness. "
-                    "Codex health is unknown. unidentified_claude_sessions lists live background sessions "
+                    "Unmanaged Codex health is unknown. unidentified_claude_sessions lists live background sessions "
                     "excluding registered Orchs and known workers; their role is unknown, null if unavailable. "
                     "Records verified death observations and reversibly archives unencumbered Orchs after one hour. "
                     "Does not register the caller, stop sessions or delete records.",
@@ -539,7 +539,7 @@ ENTRY_TOOLS = [
      "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
          "reply_to": {"type": "integer", "description": "The open question's id, only if this message answers it"}}}},
     {"name": "status",
-     "description": "Binding and Orch health, the open question in full, how many are queued, Operator messages not yet "
+     "description": "Binding, orch_model (registered), orch_last_turn (recorded Codex model and time or null), Orch health, the open question in full, how many are queued, Operator messages not yet "
                     "delivered to the current bound Orch (excluding skipped or terminal rows), historical_undelivered "
                     "counts by previous owner, and Orch messages that have not reached this thread yet (with their full text). "
                     "Call it when the conversation starts or reopens. Show wire_text exactly as returned.",
@@ -1004,6 +1004,8 @@ def _thread_entry(con, rt, thread, *, resume=False):
     entry_id = "chat-" + thread
     with store.task_delivery(con, ["desktop-entry:" + entry_id]):
         row = con.execute("SELECT orch_id,thread_id FROM entries WHERE id=?", (entry_id,)).fetchone()
+        if row is not None and row["orch_id"] == "" and row["thread_id"] is None:
+            raise ValueError("Archived chat was pruned. Start a new Desktop chat for a new Orch.")
         if row is not None and row["thread_id"] != thread:
             raise ValueError("Desktop thread does not match its saved entry")
         created, warning = False, None

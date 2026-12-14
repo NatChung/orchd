@@ -5,7 +5,9 @@ Retired is not stopped: `stopped_at` is set only by `orchd orch stop`, and a sto
 A revive resumes the same conversation (`claude --bg --resume`). Claude runs it as a new job and session, so
 the row's job_id and session_id change; the orch_id, socket path and Desktop binding stay.
 """
-from . import paths, store
+from pathlib import Path
+
+from . import codex_orch, paths, store
 from .orch_health import owner_health
 
 REVIVABLE = ("job_absent", "job_failed", "job_retired")  # owner_health reasons that mean the job ended, not that we cannot tell
@@ -29,15 +31,35 @@ def retired(rt, orch, health):
     return None
 
 
-def revive(con, rt, orch_id, seen_job=None):
+def confirmed_gone(rt, orch):
+    """Migration needs both a dead job verdict and a closed socket, with no identity conflict."""
+    jobs = rt.live_jobs()
+    health = owner_health(orch, jobs)
+    if health["state"] != "dead" or health["reason"] not in REVIVABLE:
+        return False
+    job = jobs.get(orch["job_id"], {})
+    cwd = job.get("cwd")
+    if job.get("sessionId") not in (None, orch["session_id"]) or (
+            cwd is not None and (not isinstance(cwd, str) or not cwd
+                                 or Path(cwd).resolve() != paths.orch_home().resolve())):
+        return False
+    return rt.socket_listening(orch["socket"]) is False
+
+
+def revive(con, rt, orch_id, seen_job=None, *, expected=None, follow_migration=False):
     """Resume a retired Orch and return its row.
 
     Without `seen_job` it revives only when `claude agents` confirms the job ended. With `seen_job` (the job a
     send just failed to reach) the refused socket is the proof: `claude agents` can still list a retired job.
-    The orch lock serializes revives; whoever gets it second finds a new job_id and returns that row.
+    With `expected`, require the unchanged migration source and confirm both runtime and socket evidence.
+    The orch lock serializes revives and cutover; a waiting sender can follow a completed migration.
     """
     with store.task_delivery(con, [f"orch:{orch_id}"]):
         orch = store.get_orch(con, orch_id)
+        if expected is not None and (orch is None or dict(orch) != expected or not confirmed_gone(rt, orch)):
+            return orch
+        if follow_migration and orch is not None and orch["kind"] == "codex":
+            return orch
         if not revivable(orch):
             why = ("is not registered" if orch is None else "was stopped with `orchd orch stop`"
                    if orch["stopped_at"] is not None else "is not a Claude Orch with a session")
@@ -45,7 +67,7 @@ def revive(con, rt, orch_id, seen_job=None):
         if seen_job is not None:
             if orch["job_id"] != seen_job:
                 return orch
-        else:
+        elif expected is None:
             health = owner_health(orch, rt.live_jobs())
             if health["state"] != "dead" or health["reason"] not in REVIVABLE:
                 return orch
@@ -63,14 +85,20 @@ def revive(con, rt, orch_id, seen_job=None):
 
 
 def send(con, rt, orch_id, text):
-    """Send `text` to a Claude Orch's socket; when the socket is gone and the Orch was not stopped, revive it
-    and send once more. Returns the row the text went to."""
+    """Deliver to a Claude Orch, reviving it or following a concurrent cutover after a refused connection."""
     orch = store.get_orch(con, orch_id)
+    if orch is not None and orch["kind"] == "codex":
+        codex_orch.send(orch, text)
+        return orch
     try:
         rt.send_uds(orch["socket"], orch["session_id"], text)
+        return orch
     except GONE:
         if not revivable(orch):
             raise
-        orch = revive(con, rt, orch_id, seen_job=orch["job_id"])
+        orch = revive(con, rt, orch_id, seen_job=orch["job_id"], follow_migration=True)
+    if orch["kind"] == "codex":
+        codex_orch.send(orch, text)
+    else:
         rt.send_uds(orch["socket"], orch["session_id"], text)
     return orch

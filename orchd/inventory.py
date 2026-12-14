@@ -2,7 +2,7 @@
 import time
 from contextlib import nullcontext
 
-from . import codex_orch, orch_revive, store
+from . import codex_orch, orch_model, orch_revive, store
 from .orch_health import owner_health, session_health
 
 
@@ -27,6 +27,8 @@ def obligations(con, orch_id):
     entries = con.execute("SELECT COUNT(*) FROM entries WHERE orch_id=?", (orch_id,)).fetchone()[0]
     pending = con.execute(
         "SELECT COUNT(*) FROM entry_messages WHERE orch_id=? AND "
+        "NOT EXISTS (SELECT 1 FROM entries e WHERE e.id=entry_messages.entry_id "
+        "AND e.orch_id='' AND e.thread_id IS NULL) AND "
         "(read_at IS NULL OR delivery!='delivered' OR question_state IN ('current','queued'))",
         (orch_id,)).fetchone()[0]
     intake_received = con.execute("SELECT COUNT(*) FROM intake_events WHERE state='received' AND owner_orch=?",
@@ -63,6 +65,7 @@ def list_orchs(con, rt, *, observe=False, now=None):
     # Snapshot and finish every runtime/socket probe before acquiring the write lock.
     probes = {row["id"]: (dict(row), session_health(row, jobs, rt)) for row in rows}
     # Re-read under the lock: identity, archival and task changes invalidate old probes.
+    turns = {row["id"]: orch_model.last_turn(row) for row in rows}
     with store.immediate(con) if observe else nullcontext():
         if observe:
             rows = store.list_orchs(con)
@@ -80,7 +83,8 @@ def list_orchs(con, rt, *, observe=False, now=None):
             else:
                 current = row
             counts[health["state"]] += 1
-            orchs.append(dict(orch_id=row["id"], kind=row["kind"], created_at=row["created_at"],
+            orchs.append(dict(orch_id=row["id"], kind=row["kind"], model=row["model"],
+                              last_turn=turns.get(row["id"]) if unchanged else None, created_at=row["created_at"],
                               stopped_at=row["stopped_at"], health=health["state"],
                               health_reason=health["reason"], capabilities=codex_orch.capabilities(row),
                               open_task_count=row["open_task_count"],
@@ -102,6 +106,7 @@ def render(report, *, all=False):
     rows = report["orchs"] if all else [r for r in report["orchs"]
                                                    if r["health"] in ("alive", "idle") and not r["archived"]]
     lines = [f"{r['orch_id']}  {r['kind']}  {r['health']} ({r['health_reason']})"
+             f"  model={r.get('model') or 'unknown'}  last_turn={(r.get('last_turn') or {}).get('model', 'unknown')}"
              f"  tasks={r['open_task_count']}" + ("  archived" if r["archived"] else "") for r in rows]
     if not lines:
         lines.append("No live or resumable Orchs.")

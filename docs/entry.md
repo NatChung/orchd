@@ -75,6 +75,12 @@ Claude 因閒置回收程序時，沿用既有的原地接回流程。已手動�
 舊的固定介面繼續用 `orchd binding`，Dashboard 與入口升級工具也留在固定介面。
 Slack／LINE 綁定維持各自設定。
 
+執行 `orchd orch prune` 時，每聊天入口必須在 `archived_sessions/` 有可驗證的 Desktop 紀錄，
+且 `sessions/` 沒有同一聊天的主檔或續段，才可能回收。壓縮的 `.jsonl.zst` 需要 PATH 上有 `zstd`。
+紀錄缺失、讀取失敗、有未結任務、問題、訊息、工作流程或通訊綁定時，均保留原綁定。固定入口也會保留。
+`--apply` 只處理閒置或已確認退出的 Claude 或 orchd 管理的 Codex。確認程序退出後才解除綁定並封存，
+歷史訊息仍保留。取消封存後再開原聊天會提示另開新聊天，避免接回已停用的 Orch。
+
 [macOS 手動 E2E](desktop-manual-e2e.md) 提供兩個真實聊天的重開及問答驗收。
 
 ## 工具
@@ -351,6 +357,15 @@ Outcomes never use an empty list to mean "no history":
 
 JSON is printed for every outcome; non-zero outcomes also print one line to
 stderr. Top-level `complete` is true only for `ok`.
+
+### Verify the controller model
+
+Interface `status` and Orch `entry_inbox` report the registered `orch_model` separately
+from `orch_last_turn`. The latter shows the observed Codex model ID, timestamp and
+source for the latest recorded turn. An unavailable or mismatched rollout yields
+`null`. The Orch tool `list_orchs` and `orchd orch list --json` expose the same
+fields as `model` and `last_turn` per ID. These describe the controller, independently
+of the Desktop chat model and any dispatched worker.
 
 ### Codex Orch with mixed workers
 
