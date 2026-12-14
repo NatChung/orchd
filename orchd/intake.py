@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import limits, store
+from . import legacy_guard, limits, store
 
 VERSION = 1
 PROVIDERS = ("email", "slack", "line")
@@ -152,26 +152,24 @@ def _receipt(row, status):
                                       "exclusion_rule_version")})
 
 
-def submit(con, payload, *, producer, producers, _receipt_hook=None):
+def submit(con, payload, *, producer, producers):
     """Durable receipt for one normalized event. Same key and content returns the original receipt as
     `duplicate`; same key with different content is `conflict` and changes nothing. Validation and the
     producer grant run before any write."""
     if isinstance(payload, dict) and payload.get("version") == 2:  # evidence + suggestions: intake_bridge
         from . import intake_bridge
-        return intake_bridge.submit(con, payload, producer=producer, producers=producers, _receipt_hook=_receipt_hook)
+        return intake_bridge.submit(con, payload, producer=producer, producers=producers)
     event, owner = _normalize(payload)
     check_producer(producers, producer, event["provider"], event["account"])
     digest = _content_hash(event)
     with store.immediate(con):
-        from .channels.repository import require_legacy_admission
-        require_legacy_admission(con, provider=event['provider'], account=event['account'])
+        legacy_guard.require_legacy_admission(con, provider=event['provider'], account=event['account'])
         row = con.execute("SELECT * FROM intake_events WHERE provider=? AND account=? AND event_id=?",
                           (event["provider"], event["account"], event["event_id"])).fetchone()
         if row is not None:
+            legacy_guard.require_legacy_access(con, row["receipt_id"])
             if row["content_sha256"] != digest:
                 raise IntakeError("conflict", "event_id already received with different content; not overwritten")
-            if _receipt_hook:
-                _receipt_hook(con, row['receipt_id'])
             return _receipt(row, "duplicate")
         if owner is not None:
             _check_owner(con, owner)
@@ -183,13 +181,12 @@ def submit(con, payload, *, producer, producers, _receipt_hook=None):
              event["source_ref"], event["thread_ref"], event["source_time"], time.time(), producer,
              event["summary"], digest, owner))
         _log(con, "event", receipt_id)
-        if _receipt_hook:
-            _receipt_hook(con, receipt_id)
         return _receipt(con.execute("SELECT * FROM intake_events WHERE receipt_id=?", (receipt_id,)).fetchone(),
                         "received")
 
 
 def _event(con, receipt_id):
+    legacy_guard.require_legacy_access(con, receipt_id)
     row = con.execute("SELECT * FROM intake_events WHERE receipt_id=?", (receipt_id,)).fetchone()
     if row is None:
         raise IntakeError("not_found", f"unknown receipt {receipt_id}")
@@ -225,7 +222,7 @@ def pending(con, owner=None, limit=100, *, after_id=None, high_water_id=None, cu
     if after_id > high_water_id:
         raise IntakeError("invalid", "after-id exceeds high-water-id")
     clause, params = ("owner_orch IS NULL", ()) if owner is None else ("owner_orch=?", (owner,))
-    rows = con.execute("SELECT * FROM intake_events WHERE state='received' AND " + clause +
+    rows = con.execute("SELECT * FROM intake_events WHERE state='received' AND " + clause + legacy_guard.visible_events(con) +
                        " AND id>? AND id<=? ORDER BY id LIMIT ?",
                        (*params, after_id, high_water_id, limit + 1)).fetchall()
     views = [_event_view(r) for r in rows[:limit]]
@@ -492,19 +489,9 @@ def _draft_row(con, draft_id, version):
     row = con.execute("SELECT * FROM intake_drafts WHERE draft_id=? AND version=?", (draft_id, version)).fetchone()
     if row is None:
         raise IntakeError("not_found", f"unknown draft {draft_id} v{version}")
+    if legacy_guard.restricted_draft(con, row):
+        raise IntakeError("invalid_state", "restricted legacy draft")
     return row
-
-
-def _refuse_channel_outbound(con, row):
-    """Channel-backed drafts must always use the exact Entry/channel send gate."""
-    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_messages'").fetchone():
-        return
-    if row['receipt_id'] is not None and con.execute('SELECT 1 FROM channel_messages WHERE intake_receipt_id=?', (row['receipt_id'],)).fetchone():
-        raise IntakeError('invalid_state', 'channel outbound is disabled')
-    provider = 'gmail' if row['provider'] == 'email' else row['provider']
-    if con.execute('SELECT 1 FROM channel_sources WHERE provider=? AND (account_ref=? OR id=?)',
-                   (provider, row['sender'], row['sender'])).fetchone():
-        raise IntakeError('invalid_state', 'channel outbound is disabled')
 
 
 def _latest(con, draft_id):
@@ -516,7 +503,7 @@ def _draft_receipt(row, status, **extra):
                 body_sha256=row["body_sha256"], expires_at=row["expires_at"], **extra)
 
 
-def draft(con, payload, *, actor="orch", _channel_payload=None, _now=None):
+def draft(con, payload, *, actor="orch"):
     """New draft, or the next version of an existing draft_id (older versions become superseded and their
     approvals stop counting). Any content change is a new version and needs a fresh approval."""
     if actor not in ACTORS:
@@ -536,10 +523,7 @@ def draft(con, payload, *, actor="orch", _channel_payload=None, _now=None):
     expires_at = _time(payload.get("expires_at"), "expires_at")
     template = _text(payload.get("template"), "template", required=False)
     draft_id = payload.get("draft_id") or "dr_" + uuid.uuid4().hex[:12]
-    now = time.time() if _now is None else _now
-    from .channels.models import canonical, digest as payload_digest
-    payload_json = canonical(_channel_payload) if _channel_payload is not None else None
-    payload_hash = payload_digest(_channel_payload) if _channel_payload is not None else None
+    now = time.time()
     with store.immediate(con):
         if payload.get("receipt_id") is not None:
             event = _event(con, payload["receipt_id"])
@@ -553,7 +537,7 @@ def draft(con, payload, *, actor="orch", _channel_payload=None, _now=None):
                 raise IntakeError("invalid_state", f"draft is {prior['state']}; it cannot be revised")
             same = dict(receipt_id=payload.get("receipt_id"), provider=payload["provider"],
                         level=payload.get("level", "L2"), template=template, expires_at=expires_at,
-                        body_sha256=digest, payload_hash=payload_hash, **{k: v for k, v in fields.items() if k != "body"})
+                        body_sha256=digest, **{k: v for k, v in fields.items() if k != "body"})
             if all(prior[k] == v for k, v in same.items()) and prior["state"] in ("pending_approval", "approved"):
                 return _draft_receipt(prior, "unchanged")
             con.execute("UPDATE intake_drafts SET state='superseded',updated_at=? WHERE draft_id=? AND version=? "
@@ -566,8 +550,6 @@ def draft(con, payload, *, actor="orch", _channel_payload=None, _now=None):
             (draft_id, version, payload.get("receipt_id"), payload["provider"], fields["sender"], fields["target"],
              fields["source_ref"], payload.get("level", "L2"), template, fields["summary"], fields["body"], digest,
              expires_at, actor, now, now))
-        con.execute('UPDATE intake_drafts SET payload_json=?,payload_hash=? WHERE draft_id=? AND version=?',
-                    (payload_json, payload_hash, draft_id, version))
         _log(con, "draft", f"{draft_id}:{version}")
         return _draft_receipt(_draft_row(con, draft_id, version), "drafted")
 
@@ -601,15 +583,12 @@ def approve(con, payload, *, actor="operator"):
     with store.immediate(con):
         old = con.execute("SELECT * FROM intake_approvals WHERE idempotency_key=?", (key,)).fetchone()
         if old is not None:
-            existing_draft = con.execute('SELECT * FROM intake_drafts WHERE draft_id=? AND version=?', (old['draft_id'], old['version'])).fetchone()
-            if existing_draft is not None:
-                _refuse_channel_outbound(con, existing_draft)
+            _draft_row(con, old["draft_id"], old["version"])
             if tuple(old[k] for k in need[:-1]) != tuple(payload[k] for k in need[:-1]):
                 raise IntakeError("idempotency_conflict", "idempotency_key was used for a different approval")
             return dict(status="duplicate", approval_id=old["approval_id"], draft_id=old["draft_id"],
                         version=old["version"], expires_at=old["expires_at"], idempotency_key=key)
         row = _draft_row(con, payload["draft_id"], payload["version"])
-        _refuse_channel_outbound(con, row)
         if row["state"] == "superseded" or payload["version"] != _latest(con, payload["draft_id"]) \
                 or row["body_sha256"] != payload["body_sha256"]:
             raise IntakeError("stale", "draft changed since it was shown; review the latest version")
@@ -637,7 +616,6 @@ def claim(con, draft_id, version):
     to deduplicate its own send. A second claim never hands the draft out again."""
     with store.immediate(con):
         row = _draft_row(con, draft_id, version)
-        _refuse_channel_outbound(con, row)
         if row["state"] in ("sending", "sent", "uncertain", "failed"):
             raise IntakeError("already_claimed", f"draft is {row['state']}; automatic resend is refused")
         if row["state"] != "approved":
@@ -675,7 +653,6 @@ def record_receipt(con, payload, *, actor="connector"):
     detail = _text(payload.get("detail"), "detail", limit=500, required=False)
     with store.immediate(con):
         row = _draft_row(con, payload.get("draft_id"), payload.get("version"))
-        _refuse_channel_outbound(con, row)
         if row["state"] == outcome and (row["connector_receipt_id"] or None) == (receipt_id or None):
             return _draft_receipt(row, "duplicate")
         resolving = row["state"] == "uncertain" and actor == "operator" and outcome in ("sent", "failed")
@@ -716,7 +693,9 @@ def project(con, tables, now):
         return dict(version=VERSION, available=False, revision=None, auto_send=AUTO_SEND, warnings=[], sources=[],
                     items=[], drafts=[])
     from . import intake_decide
-    events = con.execute("SELECT * FROM intake_events ORDER BY id DESC LIMIT ?", (ITEM_LIMIT,)).fetchall()[::-1]
+    visible = legacy_guard.visible_events(con)
+    events = con.execute("SELECT * FROM intake_events WHERE 1" + visible +
+                         " ORDER BY id DESC LIMIT ?", (ITEM_LIMIT,)).fetchall()[::-1]
     stopped = {r[0] for r in con.execute("SELECT id FROM orchs WHERE stopped_at IS NOT NULL")}
     items, warnings = [], []
     for row in events:
@@ -744,6 +723,8 @@ def project(con, tables, now):
     latest = {r[0]: r[1] for r in con.execute("SELECT draft_id,MAX(version) FROM intake_drafts GROUP BY draft_id")}
     drafts = []
     for d in con.execute("SELECT * FROM intake_drafts ORDER BY created_at,draft_id,version"):
+        if legacy_guard.restricted_draft(con, d):
+            continue
         item = {k: d[k] for k in ("draft_id", "version", "receipt_id", "provider", "sender", "target", "source_ref",
                                   "level", "template", "summary", "body_sha256", "expires_at", "state",
                                   "created_by", "created_at", "updated_at", "connector_receipt_id",
@@ -757,6 +738,6 @@ def project(con, tables, now):
                     unacked=r["unacked"], excluded=r["excluded"], last_received_at=r["last"]) for r in con.execute(
         "SELECT provider,account,company,COUNT(*) n,SUM(state='received') unacked,"
         "SUM(state='excluded') excluded,MAX(received_at) last "
-        "FROM intake_events GROUP BY provider,account,company ORDER BY provider,account")]
+        "FROM intake_events WHERE 1" + visible + " GROUP BY provider,account,company ORDER BY provider,account")]
     return dict(version=VERSION, available=True, revision=revision(con), auto_send=AUTO_SEND, warnings=warnings,
                 sources=sources, items=items, drafts=drafts)

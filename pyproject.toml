@@ -12,18 +12,12 @@ requires-python = ">=3.11"
 dependencies = ["psutil>=6.0,<8", "websocket-client>=1.8,<2",
                 "tzdata>=2024.1; sys_platform == 'win32'"]
 
-[project.optional-dependencies]
-channels-slack = ["slack-sdk>=3,<4"]
-# LINE receive-only uses the standard library; no send SDK is required.
-channels-line = []
-channels-email = ["google-api-python-client>=2,<3", "google-auth>=2,<3", "google-auth-httplib2>=0.2,<1"]
-
 [project.scripts]
 orchd = "orchd.upgrade:cli"
 
 [tool.setuptools]
-packages = ["orchd", "orchd.channels", "orchd.channels.adapters"]
+packages = ["orchd"]
 
 [tool.setuptools.package-data]
 # `**/*` skips dot-directories, so the .codex templates are named explicitly.
-orchd = ["dashboard_pages.cjs", "dashboard_publisher.cjs", "templates/*/*.md", "templates/*/*/*.md", "templates/*/.codex/*.toml", "worker_bin/gh", "templates/channel/*.toml", "templates/channel/*/*.toml", "channels/migrations/*.sql"]
+orchd = ["dashboard_pages.cjs", "dashboard_publisher.cjs", "templates/*/*.md", "templates/*/*/*.md", "templates/*/.codex/*.toml", "worker_bin/gh"]

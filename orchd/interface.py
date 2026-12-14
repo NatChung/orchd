@@ -9,7 +9,7 @@ import secrets
 import time
 import uuid
 
-from . import core, store
+from . import core, legacy_guard, store
 
 
 def _text(value):
@@ -135,17 +135,18 @@ def rebind(con, rt, *, old_id, new_id, dry_run=False):
     return result
 
 
-def submit(con, rt, *, name, token, conversation, request_key, text, _receipt_hook=None):
+def submit(con, rt, *, name, token, conversation, request_key, text):
     for value in (conversation, request_key, text):
         _text(value)
     with store.immediate(con):
         row = _auth(con, name, token)
-        from .channels.repository import require_legacy_admission
-        require_legacy_admission(con, adapter=name)
+        legacy_guard.require_legacy_admission(con, adapter=name)
         old = con.execute('SELECT * FROM interface_requests WHERE interface_id=? AND conversation=? AND request_key=?',
                           (row['id'], conversation, request_key)).fetchone()
-        if old and old['body'] != text:
-            raise ValueError('idempotency key content conflict')
+        if old:
+            legacy_guard.require_request_access(con, old['id'])
+            if old['body'] != text:
+                raise ValueError('idempotency key content conflict')
         if not old:
             if row['disabled'] or row['expires_at'] <= time.time():
                 raise ValueError('interface inactive; register again to renew')
@@ -157,8 +158,6 @@ def submit(con, rt, *, name, token, conversation, request_key, text, _receipt_ho
                         (time.time() + row['idle_seconds'], row['id']))
         else:
             rid = old['id']
-        if _receipt_hook:
-            _receipt_hook(con, rid, row)
     # The durable row is itself the outbox. No transport under the write lock.
     error = wake(con, rt, rid)
     return dict(request_id=rid, duplicate=old is not None, wake_error=error)
@@ -194,7 +193,7 @@ def sweep(con, rt, *, limit=100):
     _page(0, limit)
     ids = [r[0] for r in con.execute(
         'SELECT id FROM interface_requests WHERE wake_at IS NULL AND reply IS NULL AND dismissed_at IS NULL AND wake_due_at<=? '
-        'ORDER BY wake_due_at,id LIMIT ?', (time.time(), limit))]
+        + legacy_guard.visible_requests(con) + 'ORDER BY wake_due_at,id LIMIT ?', (time.time(), limit))]
     return {rid: wake(con, rt, rid) for rid in ids}
 
 
@@ -219,7 +218,9 @@ def requests(con, orch_id, *, after_id=0, limit=100):
     _page(after_id, limit)
     _owner(con, orch_id)
     return [dict(row, trust='external_untrusted') for row in con.execute(
-        'SELECT id,interface_id,conversation,body,created_at,interim FROM interface_requests WHERE orch_id=? AND reply IS NULL AND dismissed_at IS NULL AND id>? ORDER BY id LIMIT ?',
+        'SELECT id,interface_id,conversation,body,created_at,interim FROM interface_requests '
+        'WHERE orch_id=? AND reply IS NULL AND dismissed_at IS NULL AND id>?'
+        + legacy_guard.visible_requests(con) + ' ORDER BY id LIMIT ?',
         (orch_id, after_id, limit))]
 
 
@@ -234,6 +235,7 @@ def reply(con, orch_id, *, request_id, text, kind='final'):
     _kind(kind)
     with store.immediate(con):
         _owner(con, orch_id)
+        legacy_guard.require_request_access(con, request_id)
         row = con.execute('SELECT * FROM interface_requests WHERE id=? AND orch_id=?', (request_id, orch_id)).fetchone()
         if row is None:
             raise ValueError('request not owned by this Orch')
@@ -262,6 +264,7 @@ def dismiss(con, orch_id, *, request_id, reason):
     _text(reason)
     with store.task_delivery(con, ['interface-owner', f'interface-wake:{request_id}']), store.immediate(con):
         _owner(con, orch_id)
+        legacy_guard.require_request_access(con, request_id)
         row = con.execute('SELECT * FROM interface_requests WHERE id=? AND orch_id=?',
                           (request_id, orch_id)).fetchone()
         if row is None:
@@ -300,6 +303,7 @@ def fetch(con, *, name, token, conversation, after_id=0, limit=100, kinds=None):
     kinds = _kinds(kinds)
     with store.immediate(con):
         row = _auth(con, name, token)
+        legacy_guard.require_legacy_admission(con, adapter=name)
         # Polling keeps an active lease alive, but cannot reactivate an expired lease.
         con.execute('UPDATE interfaces SET expires_at=? WHERE id=? AND disabled=0 AND expires_at>?',
                     (time.time() + row['idle_seconds'], row['id'], time.time()))
@@ -309,7 +313,7 @@ def fetch(con, *, name, token, conversation, after_id=0, limit=100, kinds=None):
                 'SELECT id,reply,ack_at,interim,interim_ack_at,dismissed_at,dismiss_ack_at FROM interface_requests WHERE interface_id=? AND conversation=? '
                 'AND id>? AND ((dismissed_at IS NOT NULL AND dismiss_ack_at IS NULL AND ?) OR '
                 '(dismissed_at IS NULL AND ((reply IS NOT NULL AND ack_at IS NULL) OR (? AND interim IS NOT NULL AND interim_ack_at IS NULL)))) '
-                'ORDER BY id LIMIT ?', (row['id'], conversation, after_id, int('no_reply' in kinds), int(want_interim), limit)):
+                + legacy_guard.visible_requests(con) + 'ORDER BY id LIMIT ?', (row['id'], conversation, after_id, int('no_reply' in kinds), int(want_interim), limit)):
             if r['dismissed_at'] is not None:
                 result.append(dict(request_id=r['id'], conversation=conversation, kind='no_reply', terminal=True))
                 continue
@@ -331,6 +335,7 @@ def ack(con, *, name, token, conversation, request_id, kind='final', orch_id=Non
         column, text = ('ack_at', 'reply') if _kind(kind) == 'final' else ('interim_ack_at', 'interim')
     with store.immediate(con):
         row = _auth(con, name, token)
+        legacy_guard.require_request_access(con, request_id)
         if orch_id is not None and row['orch_id'] != orch_id:
             raise ValueError('interface not owned by this Orch')
         updated = con.execute(f'UPDATE interface_requests SET {column}=COALESCE({column},?) WHERE id=? AND interface_id=? AND conversation=? AND {text} IS NOT NULL',

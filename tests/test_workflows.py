@@ -226,7 +226,7 @@ class WorkflowTests(unittest.TestCase):
             self.commit = self.commit_source()
             variables = {'ORCHD_HOME': str(profile / 'state'), 'ORCHD_ROOT': str(profile),
                          'ORCHD_CONFIG_DIR': str(profile / 'config'), 'ORCHD_ORCH_HOME': str(profile / 'home'),
-                         'ORCHD_INTERFACE_HOME': str(profile / 'interface'), 'ORCHD_CHANNEL_HOME': str(profile / 'channel'),
+                         'ORCHD_INTERFACE_HOME': str(profile / 'interface'),
                          'ORCHD_EXECUTABLE': '/synthetic/bin/orchd', 'ORCHD_PROJECTS': str(self.folder / 'projects')}
             with patch.dict(os.environ, variables, clear=True):
                 self.install()

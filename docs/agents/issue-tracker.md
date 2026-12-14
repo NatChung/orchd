@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live in GitHub Issues on `NatChung/orchd`.
+The TODO list, issues and specs for this repo live in GitHub Issues on `NatChung/orchd`.
 Use the `gh` CLI with an explicit repository. Preserve any existing `GH_TOKEN`;
 use repository-scoped credentials without changing the global active account.
 

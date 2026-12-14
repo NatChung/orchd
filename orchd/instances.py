@@ -119,7 +119,7 @@ def plan(repo, commit, root, projects):
             wf.git(repo, 'check-ignore', '-q', '--', relative_root + '/')
         except ValueError:
             raise ValueError('Source-local instance root must be an entirely ignored subtree') from None
-    for folder in ('state', 'config', 'home', 'home/groups', 'interface', 'channel', 'gpt-computer-use-worker'):
+    for folder in ('state', 'config', 'home', 'home/groups', 'interface', 'gpt-computer-use-worker'):
         path = wf.safe(root / folder)
         if path.exists() and not path.is_dir():
             raise ValueError('Instance profile location must be a directory')

@@ -53,22 +53,6 @@ Completed evidence normalizes `delivery.state` to `completed`, includes the actu
 
 Consumers parse their own public result format. The core does not know an external adapter's envelope, Slack or GitHub identity mapping, message routes, or authorization rules.
 
-## Native channel origins
-
-On channel-enabled instances, dispatch may instead supply `origin_message_id`
-(the native `cm_…` identifier) with `dispatch_key`. It is exclusive with
-`origin_request_id` and ordered-run reservations. The core verifies the admitted
-message's owner, enabled source, retained complete body and active intake receipt
-before launching. The same key and request return the original task; changed intent
-is refused. Channel IDs and integer interface IDs use distinct SQLite key values;
-existing interface origins and leases are not rewritten.
-
-A captured channel origin includes the immutable native message/receipt IDs,
-source, provider conversation/thread/message coordinates and content digest.
-Consumers must independently verify their platform transport mappings and current
-permissions; channel metadata is third-party data and grants no product authority.
-New instances must opt in their own repositories. Installing this capability does
-not migrate existing profiles, PRs, workers, routes or outbound delivery journals.
 
 ## Controller replacement boundary
 

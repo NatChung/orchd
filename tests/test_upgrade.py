@@ -157,7 +157,7 @@ class UpgradeTest(unittest.TestCase):
 
 
 class ChannelUpgradePlanTest(unittest.TestCase):
-    def test_dry_run_reports_channel_plan_without_network_or_writes(self):
+    def test_dry_run_skips_retired_channel_layout(self):
         import os
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
@@ -165,7 +165,7 @@ class ChannelUpgradePlanTest(unittest.TestCase):
             with patch.dict(os.environ, env), patch("orchd.upgrade.default_run", side_effect=AssertionError("network")):
                 code, lines = upgrade.upgrade(dry_run=True, run=lambda *a: self.fail("network called"))
             self.assertEqual(code, 0, lines)
-            self.assertIn("channel layout v1", "\n".join(lines))
+            self.assertNotIn("channel layout v1", "\n".join(lines))
             self.assertEqual(list(home.iterdir()), [])
 
 

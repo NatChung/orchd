@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 
-from . import goals, intake, intake_bridge, issue_links, store
+from . import goals, intake, intake_bridge, issue_links, legacy_guard, store
 from .orch_health import owner_health
 
 ACTIONS = ("attach_existing", "create_issue", "ask_nat", "dispatch", "record", "ignore")
@@ -311,7 +311,9 @@ def decisions(con, receipt_id=None, *, orch_id=None, state=None):
         if value is not None:
             clauses.append(f"{column}=?")
             params.append(value)
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    where = " WHERE 1" + legacy_guard.visible_events(con, "intake_decisions")
+    if clauses:
+        where += " AND " + " AND ".join(clauses)
     rows = con.execute(f"SELECT * FROM intake_decisions{where} ORDER BY created_at,decision_id", params).fetchall()
     return dict(status="decisions", decisions=[_view(r) for r in rows])
 
@@ -343,7 +345,7 @@ def backlog(con, *, now=None, owner=None, jobs=None):
     now = time.time() if now is None else now
     queues, unassigned = [], 0
     for row in con.execute("SELECT owner_orch,COUNT(*) n,MIN(received_at) oldest FROM intake_events "
-                           "WHERE state='received' GROUP BY owner_orch ORDER BY owner_orch"):
+                           "WHERE state='received'" + legacy_guard.visible_events(con) + " GROUP BY owner_orch ORDER BY owner_orch"):
         state = _queue_state(con, row["owner_orch"], jobs)
         if row["owner_orch"] is None:
             unassigned = row["n"]
@@ -351,16 +353,18 @@ def backlog(con, *, now=None, owner=None, jobs=None):
             queues.append(dict(owner=row["owner_orch"], waiting=row["n"], owner_state=state,
                                oldest_age_seconds=round(now - row["oldest"], 1)))
     notify = {r["state"]: r["n"] for r in con.execute(
-        "SELECT state,COUNT(*) n FROM intake_notifications" + (" WHERE owner_orch=?" if owner else "")
+        "SELECT state,COUNT(*) n FROM intake_notifications WHERE 1" + legacy_guard.visible_events(con, "intake_notifications")
+        + (" AND owner_orch=?" if owner else "")
         + " GROUP BY state", (owner,) if owner else ())}
     failing = [dict(notification_id=r["id"], state=r["state"], receipt_id=r["receipt_id"], owner=r["owner_orch"], attempts=r["attempts"], error=r["error"])
-               for r in con.execute("SELECT * FROM intake_notifications WHERE state IN ('failed','uncertain') ORDER BY id")
+               for r in con.execute("SELECT * FROM intake_notifications WHERE state IN ('failed','uncertain')"
+                                    + legacy_guard.visible_events(con, "intake_notifications") + "ORDER BY id")
                if owner is None or r["owner_orch"] == owner]
     open_decisions = [dict(decision_id=r["decision_id"], receipt_id=r["receipt_id"], action=r["action"],
                            state=r["state"], owner=r["owner_orch"], age_seconds=round(now - r["created_at"], 1))
                       for r in con.execute("SELECT d.*,e.owner_orch AS current_owner FROM intake_decisions d "
                                            "JOIN intake_events e USING(receipt_id) WHERE d.state IN ('intent','uncertain') "
-                                           "ORDER BY d.created_at")
+                                           + legacy_guard.visible_events(con, "e") + "ORDER BY d.created_at")
                       if owner is None or r["current_owner"] == owner]
     return dict(status="backlog", queues=queues, unassigned=unassigned, notifications=notify, notification_failures=failing,
                 open_decisions=open_decisions)

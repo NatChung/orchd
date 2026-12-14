@@ -165,12 +165,11 @@ class WorkflowReplyBoundary(unittest.TestCase):
         row = f.con.execute('SELECT reply FROM interface_requests WHERE id=?', (f.request_id,)).fetchone()
         self.assertIsNone(row['reply'])
 
-    def test_shared_facade_cannot_dismiss_a_request_owned_by_a_run(self):
-        from orchd.channels import service
+    def test_mcp_cannot_dismiss_a_request_owned_by_a_run(self):
         f = self.fixture
         with self.assertRaisesRegex(ValueError, '[Ww]orkflow|[Rr]un'):
-            service.legacy_interface(f.con, 'dismiss', actor='example-orch',
-                                     payload={'request_id': f.request_id, 'reason': 'ignore'})
+            mcp_server.call('interface_dismiss', {'request_id': f.request_id, 'reason': 'ignore'},
+                            'example-orch', f.con, f.rt)
         row = f.con.execute('SELECT dismissed_at FROM interface_requests WHERE id=?', (f.request_id,)).fetchone()
         self.assertIsNone(row['dismissed_at'])
 
