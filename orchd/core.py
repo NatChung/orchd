@@ -554,8 +554,13 @@ def wake_text(task, line):
 
 
 def _wake(con, rt, task, message_id, line):
+    from . import delegated_reviews
     try:
         with store.task_delivery(con, [task["id"]]):
+            # The callback is already stored. Only the original turn's verified
+            # handoff may notify the reviewer. Revocation never restores fallback.
+            if delegated_reviews.active(con, task["id"]):
+                return True
             task = store.get_task(con, task["id"])
             con.execute("UPDATE messages SET recipient_orch=? WHERE id=?", (task["orch_thread"], message_id))
             _notify_orch(con, rt, task["orch_thread"], task["codex_bin"], wake_text(task, line))

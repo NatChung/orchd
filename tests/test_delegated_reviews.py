@@ -74,6 +74,44 @@ class DelegatedReviews(AppBase):
     def offer(self):
         return reviews.offer(self.con, self.rt, self.binding, self.request)
 
+    def test_worker_status_stays_local_and_only_native_review_notifies(self):
+        # A resumed worker may also run its original reporting commands.
+        with patch.object(core, '_notify_orch') as historical:
+            self.assertTrue(core.progress(self.con, self.rt, self.id, 'checkpoint'))
+            self.assertTrue(core.ask(self.con, self.rt, self.id, 'which option?'))
+            self.assertEqual(store.get_task(self.con, self.id)['status'], 'question')
+            self.assertTrue(core.report(self.con, self.rt, self.id, 'done', 'finished', 'proof'))
+            historical.assert_not_called()
+        self.assertEqual(store.get_task(self.con, self.id)['status'], 'done')
+        for kind in ('question', 'report', 'progress'):
+            row = store.latest_message(self.con, self.id, kind)
+            self.assertIsNone(row['recipient_orch'])
+            self.assertIsNone(row['wake_error'])
+        self.assertEqual(store.latest_message(self.con, self.id, 'report')['evidence'], 'proof')
+        self.rt.send_uds.assert_not_called()
+        self.assertEqual(self.offer(), self.offer())
+        self.rt.send_uds.assert_called_once()
+
+    def test_revoked_delegation_does_not_reactivate_original_status_notifications(self):
+        reviews.revoke(self.target, self.grant['grant_id'], reason='pause')
+        with patch.object(core, '_notify_orch') as historical:
+            self.assertTrue(core.report(self.con, self.rt, self.id, 'blocked', 'hold', None))
+            historical.assert_not_called()
+        self.assertEqual(store.get_task(self.con, self.id)['status'], 'blocked')
+        self.assertIsNone(store.latest_message(self.con, self.id, 'report')['recipient_orch'])
+        with self.assertRaises(PermissionError):
+            self.offer()
+
+    def test_other_tasks_still_notify_on_the_same_database(self):
+        other = dict(store.get_task(self.con, self.id), id='ordinary')
+        self.con.execute('INSERT INTO tasks (' + ','.join(other) + ') VALUES (' +
+                         ','.join('?' for _ in other) + ')', tuple(other.values()))
+        with patch.object(core, '_notify_orch') as historical:
+            self.assertTrue(core.progress(self.con, self.rt, 'ordinary', 'checking'))
+            historical.assert_called_once()
+        self.assertEqual(store.latest_message(self.con, 'ordinary', 'progress')['recipient_orch'],
+                         other['orch_thread'])
+
     def test_same_original_identity_complete_report_and_one_native_notification(self):
         review_id = self.offer()
         self.assertEqual(self.offer(), review_id)

@@ -50,3 +50,13 @@ the source or re-send an uncertain delivery.
 Admission does not submit work. Use a stable native followup key for one user
 intent and inspect its original acceptance and provider evidence on recovery.
 Do not grant product actions or enable unrelated destinations during validation.
+
+## Status callbacks after delegation
+
+A worker can retain instructions to report progress, ask a question, or record
+a final status. These callbacks still store the message and update local task
+state. Once a delegated review target exists, they do not wake the historical
+owner or send an extra notification to the reviewer. A successful callback
+confirms local recording only. The verified turn and its task-scoped handoff
+remain necessary for review and publication. Revoking the grant keeps the
+historical notification route closed.
