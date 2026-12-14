@@ -86,6 +86,25 @@ class CodexOrchHealthTest(unittest.TestCase):
         self.assertHealth('unknown', 'codex_socket_unavailable')
         self.rpc.close.assert_called()
 
+    @unittest.skipIf(os.name == "nt", "POSIX daemon socket")
+    def test_only_spawn_can_pin_a_private_codex_daemon_socket(self):
+        daemon = self.directory / f"codex-daemon-{os.getuid()}"
+        daemon.mkdir(mode=0o700)
+        target = daemon / ("a" * 64)
+        endpoint = Path(self.endpoint)
+        endpoint.rename(target)
+        endpoint.symlink_to(target)
+        self.assertEqual(codex_orch._launch_endpoint(endpoint), target)
+        self.assertHealth("unknown", "codex_socket_unavailable")
+        daemon.chmod(0o755)
+        with self.assertRaises(ValueError):
+            codex_orch._launch_endpoint(endpoint)
+        daemon.chmod(0o700)
+        endpoint.unlink()
+        endpoint.symlink_to(target.rename(daemon / "unexpected"))
+        with self.assertRaises(ValueError):
+            codex_orch._launch_endpoint(endpoint)
+
     def test_private_socket_missing_public_directory_and_symlink_are_unknown(self):
         for mode in (0o755, 0o777):
             self.directory.chmod(mode)

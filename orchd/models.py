@@ -152,6 +152,9 @@ def pair(model, env=None):
     vendor = vendor_of(model, env)
     tier = cat[alias]["tier"] if alias else 1
     from . import config
+    preferred = config.review_model(env)
+    if preferred and (config.gpt_only(env) or cat[preferred]["vendor"] != vendor):
+        return preferred
     if config.gpt_only(env):
         return alias or default_alias("codex", env)
     others = [(abs(e["tier"] - tier), e["tier"], i, a) for i, (a, e) in enumerate(cat.items()) if e["vendor"] != vendor]

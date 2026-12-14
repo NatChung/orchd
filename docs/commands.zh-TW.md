@@ -65,7 +65,7 @@ Orch 指令現在必須明確使用 `orch start|stop|restart|list|attach`。舊�
 
 | 指令與完整參數 | 說明 | 常用範例 |
 | --- | --- | --- |
-| `orchd orch start [--model MODEL] [--no-attach]` | 啟動 Claude Orch，預設直接 attach。 | `orchd orch start --model sonnet` |
+| `orchd orch start [--model MODEL] [--no-attach]` | 啟動 Orch。Claude 預設直接 attach，Codex 使用 app-server。 | `orchd orch start --model sonnet` |
 | `orchd orch stop ORCH_ID` | 停止指定的 Claude Orch。 | `orchd orch stop ORCH_ID` |
 | `orchd orch restart [OLD_ID] [--model MODEL] [--dry-run]` | 換新 Orch、接手未結任務，並重新綁定原有 Desktop 入口。 | `orchd orch restart` |
 | `orchd orch list [--all] [--json] [--restore ORCH_ID]` | 列出存活／可恢復的 Orch；restore 清除封存並重設死亡觀察期。 | `orchd orch list` |
@@ -76,10 +76,12 @@ Orch 指令現在必須明確使用 `orch start|stop|restart|list|attach`。舊�
 
 ### Orch 模型設定
 
-在這個 profile 的 `config.toml` 設定 `[orch]` 的 `model`，可用 `opus`、`sonnet` 或完整 Claude 模型 ID。
+預設使用 Claude。在這個 profile 的 `config.toml` 設定 `[orch]` 的 `model`，可用 `opus`、`sonnet` 或完整 Claude 模型 ID。
 `orchd config set orch-model sonnet` 寫入檔案，`orchd config show` 顯示設定來源和實際模型 ID。
 選擇順序是明確的 `--model`、`ORCHD_ORCH_MODEL`、設定檔、出廠預設。
 新開 Orch 包含 Desktop 每聊天模式的首次啟動。接回與普通重啟沿用既有 Orch 的模型，重啟時可用 `--model` 改選。
+
+若要用 Codex Orch 搭配兩家 worker，請在 `[orch]` 設定 `provider = "codex"`，`model` 可填 GPT 別名或完整 ID。保留混合模式，移除 `[profile]` 下的 `provider = "gpt-only"`。可分別指定 `[worker].model` 與 `[review].model` 的別名。查看[設定範例](entry.md#codex-orch-with-mixed-workers)。新開聊天才會採用新的 Orch，現有 Claude Orch 無法用 restart 轉換。
 
 ## Desktop 入口
 

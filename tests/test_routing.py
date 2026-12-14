@@ -268,6 +268,29 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual([t['status'] for t in result['tasks']], ['running', 'failed'])
         self.assertEqual(len(self.rt.started), 1)
 
+    def test_mixed_codex_uses_worker_and_review_defaults_in_single_and_batch(self):
+        file = Path(self.tmp.name) / "config.toml"
+        file.write_text('[orch]\nprovider="codex"\nmodel="astra"\n[worker]\nmodel="sol"\n'
+                        '[models.sol]\nid="gpt-6.2-sol"\n[review]\nmodel="sonnet"\n')
+        with patch.dict(os.environ, {"ORCHD_CONFIG_FILE": str(file)}):
+            author = self.dispatch(model=None)
+            self.assertEqual(author["model"], "gpt-6.2-sol")
+            args = {k: v for k, v in self.args.items() if k != "model"}
+            batch = core.dispatch_batch(self.con, self.rt, orch_thread="orch",
+                                        tasks=[args, dict(args, task_type="review", verifies=author["id"])])
+            self.assertEqual([item.get("model") for item in batch["tasks"]],
+                             ["gpt-6.2-sol", core.WORKER_MODELS["sonnet"]], batch)
+            self.assertEqual(self.dispatch(model="fable", task_type="review")["model"],
+                             core.WORKER_MODELS["fable"])
+
+    def test_mixed_codex_review_pairs_even_without_preference(self):
+        file = Path(self.tmp.name) / "config.toml"
+        file.write_text('[orch]\nprovider="codex"\n[worker]\nmodel="sol"\n')
+        with patch.dict(os.environ, {"ORCHD_CONFIG_FILE": str(file)}):
+            author = self.dispatch(model=None)
+            review = self.dispatch(model=None, task_type="review", verifies=author["id"])
+            self.assertEqual(review["model"], core.WORKER_MODELS["sonnet"])
+
     def test_batch_omitted_model_is_auto(self):
         args = {k: v for k, v in self.args.items() if k != 'model'}
         with patch.dict(os.environ, {'ORCHD_WORKER_MODEL': 'sonnet'}):
