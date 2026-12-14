@@ -256,7 +256,8 @@ def claude_usage(cache, text, now=None):
     windows = []
     for label, name, duration in [('Current session', 'five_hour', 18000),
                                   ('Current week (all models)', 'seven_day', 604800)]:
-        match = re.search(re.escape(label) + r': ([\d.]+)% used · resets '
+        day_marker = r'(?: · day [1-7] of 7)?' if name == 'seven_day' else ''
+        match = re.search(re.escape(label) + r': ([\d.]+)% used' + day_marker + r' · resets '
                           r'([A-Z][a-z]{2}) (\d{1,2})(?: at|,) (\d{1,2})(?::(\d{2}))?(am|pm) '
                           r'\(([^)]+)\)', text)
         if not match:
