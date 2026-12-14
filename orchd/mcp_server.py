@@ -1004,6 +1004,8 @@ def _thread_entry(con, rt, thread, *, resume=False):
     entry_id = "chat-" + thread
     with store.task_delivery(con, ["desktop-entry:" + entry_id]):
         row = con.execute("SELECT orch_id,thread_id FROM entries WHERE id=?", (entry_id,)).fetchone()
+        if row is not None and row["orch_id"] == "" and row["thread_id"] is None:
+            raise ValueError("Archived chat was pruned. Start a new Desktop chat for a new Orch.")
         if row is not None and row["thread_id"] != thread:
             raise ValueError("Desktop thread does not match its saved entry")
         created, warning = False, None

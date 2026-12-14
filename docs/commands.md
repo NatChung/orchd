@@ -39,6 +39,15 @@ line_configs = ["/absolute/path/to/line-listener.toml"]
 line_bound_owners = ["example-orch"]
 ```
 
+For per-chat Desktop entries, pruning requires a matching Desktop rollout in
+`archived_sessions/` and no active rollout or continuation segment in `sessions/`.
+A compressed `.jsonl.zst` archive requires `zstd` on PATH. Missing or ambiguous
+evidence keeps the binding. Fixed entries, listener bindings, pending work,
+questions and workflows remain protected. Only idle or confirmed exited Claude
+and orchd-managed Codex controllers qualify. After verified exit the entry key
+is kept for history and its binding is cleared. Reopening a pruned chat
+prompts you to start a new chat. It cannot resume the old controller.
+
 Batch cleanup waits until each new Orch is at least ten minutes old, and
 overlapping batches skip. Each stop rechecks Desktop, legacy listener and
 native channel bindings, plus open tasks and pending work. Archival requires

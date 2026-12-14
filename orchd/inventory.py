@@ -27,6 +27,8 @@ def obligations(con, orch_id):
     entries = con.execute("SELECT COUNT(*) FROM entries WHERE orch_id=?", (orch_id,)).fetchone()[0]
     pending = con.execute(
         "SELECT COUNT(*) FROM entry_messages WHERE orch_id=? AND "
+        "NOT EXISTS (SELECT 1 FROM entries e WHERE e.id=entry_messages.entry_id "
+        "AND e.orch_id='' AND e.thread_id IS NULL) AND "
         "(read_at IS NULL OR delivery!='delivered' OR question_state IN ('current','queued'))",
         (orch_id,)).fetchone()[0]
     intake_received = con.execute("SELECT COUNT(*) FROM intake_events WHERE state='received' AND owner_orch=?",
