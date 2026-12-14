@@ -7,10 +7,16 @@ import uuid
 from unittest.mock import Mock, patch
 
 from app_support import AppBase
+from orchd import interface, task_continuations, task_origins
 from orchd import app_worker, core, delegated_reviews as reviews, legacy_continuations as legacy, store
 
 
 class DelegatedReviews(AppBase):
+    expected_origins = 0
+
+    def authorize_route(self):
+        legacy.authorize(self.con, self.id, expected=self.expected, authorization='original-operator', route=self.route)
+
     def setUp(self):
         super().setUp()
         clean = patch.dict(os.environ, {k: '' for k in ('ORCHD_TASK_ID', 'ORCHD_WORKTREE', 'ORCHD_ORCH_ID')})
@@ -31,7 +37,7 @@ class DelegatedReviews(AppBase):
         task = store.get_task(self.con, self.id)
         self.expected = {k: task[k] for k in store.ANSWER_TARGET_FIELDS}
         self.route = dict(account='fixture', workspace='workspace', channel='web-channel', thread='1.2', project='web', repo=task['repo'])
-        legacy.authorize(self.con, self.id, expected=self.expected, authorization='original-operator', route=self.route)
+        self.authorize_route()
         self.before_task = dict(store.get_task(self.con, self.id))
         self.grant = reviews.install(self.con, self.target, task_id=self.id, expected=self.expected,
                                      route=self.route, authorization='review-operator', reviewer=self.reviewer)
@@ -89,7 +95,7 @@ class DelegatedReviews(AppBase):
         self.assertEqual(result['text'], 'Every requested question.')
         self.assertEqual(result['approver'], 'web-reviewer')
         self.assertEqual({k: store.get_task(self.con, self.id)[k] for k in self.expected}, self.expected)
-        self.assertEqual(self.con.execute('SELECT count(*) FROM task_origins').fetchone()[0], 0)
+        self.assertEqual(self.con.execute('SELECT count(*) FROM task_origins').fetchone()[0], self.expected_origins)
 
     def test_operator_old_owner_worker_wrong_profile_cannot_read_or_approve(self):
         review_id = self.offer()
@@ -246,6 +252,112 @@ class DelegatedReviews(AppBase):
                 arguments=dict(review_id=review_id), _meta=dict(threadId='metadata-forged-orch'))), self.target, self.rt)
         self.assertTrue(result['result']['isError'])
         self.assertEqual(self.target.execute('SELECT count(*) FROM orchs').fetchone()[0], before)
+
+
+def retained_fixture(case):
+    store.register_orch(case.con, 'thread-A', 'claude')
+    reg = interface.register(case.con, name='fixture', orch_id='thread-A')
+    request = interface.submit(case.con, case.rt, name='fixture', token=reg['token'],
+                               conversation='first-thread', request_key='start', text='First request')
+    task = store.get_task(case.con, case.id)
+    case.rt.repo_path = lambda repo: task['repo_path']
+    origin = task_origins.request_origin(case.con, case.rt, 'thread-A', request['request_id'], task['repo'])
+    task_origins.capture(case.con, case.id, origin, 'original-dispatch', 'intent')
+    digest = task_origins.digest(origin)
+    task_continuations.prepare(case.con, case.id, dict(origin_digest=digest), dict(owner='author'))
+    lease = task_continuations.bind_original_worker(case.con, case.id)
+    return dict(lease_id=lease['id'], owner=lease['owner'], origin_digest=digest,
+                expected=case.expected, authorization='original-operator', route=case.route)
+
+
+class RetainedReviews(DelegatedReviews):
+    """Exercise the same read, approval, replay and revocation contract with a native author."""
+    expected_origins = 1
+
+    def authorize_route(self):
+        self.params = retained_fixture(self)
+        self.original = self.snapshot()
+        legacy.authorize_retained(self.con, self.id, **self.params)
+        with self.assertRaisesRegex(PermissionError, 'requires delegated review'):
+            self.check_route()
+        self.assertEqual(self.original, self.snapshot())
+
+    def snapshot(self):
+        return [tuple(self.con.execute('SELECT * FROM ' + table).fetchone())
+                for table in ('task_continuations', 'task_origins')]
+
+    def check_route(self):
+        return legacy.check(self.con, self.id, expected=self.expected, route=self.route)
+
+    def test_replay_keeps_custody_and_rejects_retarget(self):
+        legacy.authorize_retained(self.con, self.id, **self.params)
+        self.assertEqual(self.original, self.snapshot())
+        self.assertEqual(self.con.execute(
+            "SELECT count(*) FROM messages WHERE kind='retained_route_authorized'").fetchone()[0], 1)
+        with self.assertRaises(PermissionError):
+            legacy.authorize_retained(self.con, self.id, **dict(self.params, route=dict(self.route, thread='elsewhere')))
+        with self.assertRaises(PermissionError):
+            legacy.check(self.con, self.id, expected=self.expected, route=dict(self.route, thread='elsewhere'))
+
+    def test_revocation_denies_new_route_use(self):
+        reviews.revoke(self.target, self.grant['grant_id'], reason='stop')
+        with self.assertRaises(PermissionError):
+            self.check_route()
+
+    def test_source_changed_after_read_blocks_approval(self):
+        review_id = self.offer()
+        with self.reviewer_context():
+            value = reviews.read(self.target, review_id, rt=self.rt)
+            self.con.execute("UPDATE interface_requests SET body='changed'")
+            with self.assertRaises(PermissionError):
+                reviews.approve(self.target, review_id, version=value['version'], body='Changed', rt=self.rt)
+
+    def test_each_identity_boundary_is_checked(self):
+        for sql in ("UPDATE tasks SET generation='replacement'", "UPDATE interfaces SET disabled=1",
+                    "UPDATE task_continuations SET owner='other'", "UPDATE task_continuations SET state='released'",
+                    "UPDATE task_origins SET origin='{}'", "DELETE FROM task_origins"):
+            with self.subTest(sql=sql):
+                self.con.execute('SAVEPOINT change')
+                self.con.execute(sql)
+                with self.assertRaises(PermissionError):
+                    self.check_route()
+                self.con.execute('ROLLBACK TO change')
+                self.con.execute('RELEASE change')
+
+
+class RetainedAdmission(AppBase):
+    def setUp(self):
+        super().setUp()
+        self.idle()
+        store.update_task(self.con, self.id, branch='original-branch')
+        self.expected = {k: store.get_task(self.con, self.id)[k] for k in store.ANSWER_TARGET_FIELDS}
+        self.route = dict(account='fixture', workspace='workspace', channel='channel',
+                          thread='1.2', project='project', repo='demo')
+        self.params = retained_fixture(self)
+
+    def test_failed_grant_is_atomic_and_legacy_path_stays_closed(self):
+        with self.assertRaisesRegex(ValueError, 'existing native'):
+            legacy.authorize(self.con, self.id, expected=self.expected, route=self.route, authorization='operator')
+        for change in (dict(origin_digest='wrong'), dict(lease_id='wrong'), dict(owner='other'),
+                       dict(expected=dict(self.expected, session_id='other')), dict(route=dict(self.route, repo='another'))):
+            with self.subTest(change=change), self.assertRaises(PermissionError):
+                legacy.authorize_retained(self.con, self.id, **dict(self.params, **change))
+        self.assertEqual(self.con.execute('SELECT count(*) FROM legacy_continuation_grants').fetchone()[0], 0)
+        self.assertEqual(self.con.execute(
+            "SELECT count(*) FROM messages WHERE kind='retained_route_authorized'").fetchone()[0], 0)
+
+    def test_authorization_never_flushes_pending_or_uncertain_input(self):
+        with patch.dict(os.environ, {'ORCHD_TASK_ID': self.id}), self.assertRaises(PermissionError):
+            legacy.authorize_retained(self.con, self.id, **self.params)
+        self.con.execute("INSERT INTO worker_deliveries VALUES(?,?,?,?,?,?,?,?,?)",
+                         ('unsure', self.id, self.gen, 'thread', None, '[]', 'uncertain', None, 0))
+        with self.assertRaisesRegex(ValueError, 'unfinished delivery'):
+            legacy.authorize_retained(self.con, self.id, **self.params)
+        self.con.execute("DELETE FROM worker_deliveries WHERE id='unsure'")
+        self.queue()
+        with self.assertRaisesRegex(ValueError, 'unfinished delivery'):
+            legacy.authorize_retained(self.con, self.id, **self.params)
+        self.assertEqual(store.pending_answer_count(self.con, self.id), 1)
 
 
 class FailedActivationReissue(AppBase):

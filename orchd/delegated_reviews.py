@@ -53,6 +53,18 @@ def _owner(con, grant):
     return owner
 
 
+def require_destination(source_con, task_id, digest):
+    """A retained route must never fall back to its historical controller."""
+    if not active(source_con, task_id):
+        raise PermissionError('retained route requires delegated review')
+    row = source_con.execute('SELECT * FROM delegated_review_targets WHERE task_id=?', (task_id,)).fetchone()
+    with closing(_open(row['target_database'], readonly=True)) as target:
+        grant = _grant(target, row['grant_id'])
+        if (grant['task_id'] != task_id or grant['source_database'] != _path(source_con)
+                or grant['continuation_digest'] != digest):
+            raise PermissionError('retained review destination changed')
+
+
 def _source(con, grant):
     if _path(con) != grant['source_database']:
         raise PermissionError('delegated source database changed')
@@ -68,7 +80,7 @@ def install(source_con, target_con, *, task_id, expected, route, authorization, 
     if (not isinstance(authorization, str) or not authorization.strip()
             or set(reviewer) != {'id', 'session_id', 'job_id'} or not all(reviewer.values())):
         raise ValueError('explicit authorization and exact native reviewer required')
-    task = legacy.check(source_con, task_id, expected=expected, route=route)
+    task, _ = legacy._check_source(source_con, task_id, expected=expected, route=route)
     source_path, target_path = _path(source_con), _path(target_con)
     target = Path(target_path)
     if (target.is_relative_to(Path(source_path).parent)
