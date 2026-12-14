@@ -396,6 +396,19 @@ class Supervisor:
         else:
             self.update(active_turn=None, turn_state='idle')
 
+    def resume_original(self):
+        """Restore the exact existing conversation without creating or sending a turn."""
+        task = self.task()
+        thread = self.rpc.call('thread/resume', {'threadId':task['session_id'],
+            'cwd':task['worktree'], 'model':task['model'], 'approvalPolicy':'never',
+            'sandbox':'danger-full-access'})['thread']
+        if thread['id'] != task['session_id']:
+            raise ValueError('resumed session identity changed')
+        self.reconcile()
+        self.reconcile_pending = bool(self.con.execute(
+            "SELECT 1 FROM worker_deliveries WHERE task_id=? AND generation=? "
+            "AND state IN ('sending','uncertain')", (self.task_id,self.generation)).fetchone())
+
     def receipt(self, delivery_id, turn_id, ids):
         with store.immediate(self.con):
             if not self.current():
@@ -423,6 +436,8 @@ class Supervisor:
 
     def send(self, text, ids, images=()):
         task = self.task()
+        from .legacy_continuations import sandbox_policy
+        policy = sandbox_policy(self.con,task)
         delivery_id = uuid.uuid4().hex
         self.con.execute('INSERT INTO worker_deliveries VALUES(?,?,?,?,?,?,?,?,?)',
                          (delivery_id,self.task_id,self.generation,task['session_id'],None,json.dumps(ids),
@@ -432,7 +447,7 @@ class Supervisor:
                        'input': [{'type':'text','text':text,'text_elements':[]},
                                  *[{'type':'localImage','path':path} for path in images]],
                        'clientUserMessageId': delivery_id, 'model': task['model'],
-                       'approvalPolicy':'never', 'sandboxPolicy': {'type':'dangerFullAccess'}})
+                       'approvalPolicy':'never', 'sandboxPolicy': policy})
             self.receipt(delivery_id, result['turn']['id'], ids)
             return dict(status='delivered',delivered=len(ids),pending=store.pending_answer_count(self.con,self.task_id))
         except RPCError as exc:  # definitive server rejection: bytes did not start a turn
@@ -570,10 +585,15 @@ class Supervisor:
                 refresh(Cache(), rpc=self.rpc)
             except Exception:
                 pass
-            thread=self.rpc.call('thread/start',{'cwd':task['worktree'],'model':spec['model'],
-                              'approvalPolicy':'never','sandbox':'danger-full-access',
-                              'developerInstructions':spec.get('brief')})['thread']
-            self.update(session_id=thread['id'])
+            if spec.get('resume_session'):
+                if spec['resume_session'] != task['session_id']:
+                    raise ValueError('original session changed before recovery')
+                self.resume_original()
+            else:
+                thread=self.rpc.call('thread/start',{'cwd':task['worktree'],'model':spec['model'],
+                                  'approvalPolicy':'never','sandbox':'danger-full-access',
+                                  'developerInstructions':spec.get('brief')})['thread']
+                self.update(session_id=thread['id'])
             from . import task_continuations
             task_continuations.seed_worker(self.con,self.task_id)
             with unix_socket.create() as listener:
@@ -581,9 +601,10 @@ class Supervisor:
                 if os.name != 'nt':
                     os.chmod(task['control_endpoint'],0o600)
                 listener.listen(8);listener.settimeout(.2)
-                result=self.send(spec['prompt'],spec['pending'], spec.get('images', ()))
-                if result['status']!='delivered':
-                    raise RuntimeError(str(result))
+                if not spec.get('resume_session'):
+                    result=self.send(spec['prompt'],spec['pending'], spec.get('images', ()))
+                    if result['status']!='delivered':
+                        raise RuntimeError(str(result))
                 while not self.stopping and self.current():
                     try:
                         if self.server.poll() is not None:
