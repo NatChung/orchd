@@ -39,7 +39,7 @@ Orch 歷史仍可繼續查詢。需要只操作一個時，可加 `--orch ID`。
 
 ## BREAKING CHANGE：升級指令
 
-Orch 指令現在必須明確使用 `orch start|stop|restart|list|attach`。舊入口已移除，不保留 alias；請依下表更新腳本、shell alias、操作手冊與交接文件。既有旗標和動作語意維持不變。
+Orch 指令現在必須明確使用 `orch start|stop|restart|migrate|list|attach`。舊入口已移除，不保留 alias；請依下表更新腳本、shell alias、操作手冊與交接文件。既有旗標和動作語意維持不變。
 
 | 升級前（已移除） | 升級後 |
 | --- | --- |
@@ -67,6 +67,7 @@ Orch 指令現在必須明確使用 `orch start|stop|restart|list|attach`。舊�
 | --- | --- | --- |
 | `orchd orch start [--model MODEL] [--no-attach]` | 啟動 Orch。Claude 預設直接 attach，Codex 使用 app-server。 | `orchd orch start --model sonnet` |
 | `orchd orch stop ORCH_ID` | 停止指定的 Claude Orch。 | `orchd orch stop ORCH_ID` |
+| `orchd orch migrate ID或--all [--provider codex] [--model MODEL] [--dry-run]` | 逐一將已綁定的每聊天 Claude Orch 換成 Codex，保留原 ID。 | `orchd orch migrate --all --model astra --dry-run` |
 | `orchd orch restart [OLD_ID] [--model MODEL] [--dry-run]` | 換新 Orch、接手未結任務，並重新綁定原有 Desktop 入口。 | `orchd orch restart` |
 | `orchd orch list [--all] [--json] [--restore ORCH_ID]` | 列出存活／可恢復的 Orch；restore 清除封存並重設死亡觀察期。 | `orchd orch list` |
 | `orchd orch attach ORCH_ID [--viewer]` | 連入既有 Orch，閒置時恢復對話。 | `orchd orch attach ORCH_ID` |
@@ -82,6 +83,16 @@ Orch 指令現在必須明確使用 `orch start|stop|restart|list|attach`。舊�
 新開 Orch 包含 Desktop 每聊天模式的首次啟動。接回與普通重啟沿用既有 Orch 的模型，重啟時可用 `--model` 改選。
 
 若要用 Codex Orch 搭配兩家 worker，請在 `[orch]` 設定 `provider = "codex"`，`model` 可填 GPT 別名或完整 ID。保留混合模式，移除 `[profile]` 下的 `provider = "gpt-only"`。可分別指定 `[worker].model` 與 `[review].model` 的別名。查看[設定範例](entry.md#codex-orch-with-mixed-workers)。新開聊天才會採用新的 Orch，現有 Claude Orch 無法用 restart 轉換。
+
+### 既有聊天切換到 Codex
+
+先確認 `[orch].provider = "codex"`、Codex 已信任工作目錄，且 MCP 使用同一個已更新的 orchd 和 DB。
+執行 `orchd orch migrate --all --dry-run` 查看範圍，再用 `orchd orch migrate ID --model astra` 試一個聊天。
+`--all` 依序處理剩餘的 Claude 聊天，遇到失敗就停止，先前成功的聊天會保留。
+舊會話會在 `groups/` 寫交接檔。新會話接收摘要與未結項目，完整 Claude 對話仍保留在原服務。
+確認新模型完成首次工具呼叫後，短暫鎖住投遞，確認舊工作已停止，再於同一列更新執行資訊。
+若有新訊息、忙碌或無法確認狀態，請先查看 `orchd orch list --all --json`。待穩定後再試。
+切換前失敗會保留舊登記。舊程序已確認停止時會嘗試接回 Claude。成功切換後不支援直接反向遷移。
 
 ## Desktop 入口
 

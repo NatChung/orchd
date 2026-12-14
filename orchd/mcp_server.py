@@ -1193,6 +1193,12 @@ def handle(msg, con, rt, role="orch", entry_id=entry.DEFAULT_ENTRY, sent=None, *
             else:
                 name = normalize_tool_name(params.get("name"))
                 thread = os.environ.get("ORCHD_ORCH_ID")
+                stage = os.environ.get("ORCHD_STAGE")
+                if stage and name != "list_open":
+                    current = store.get_orch(con, thread)
+                    if (not current or current["stopped_at"] is not None
+                            or json.loads(current["codex_probe"] or "{}").get("stage") != stage):
+                        raise PermissionError("Orch candidate is not active")
                 if not thread:
                     thread = meta.get("threadId") or (meta.get("x-codex-turn-metadata") or {}).get("thread_id")
                     if thread and name not in ("list_orchs", "quota_status", *WORKFLOW_QUERY_TOOLS):
